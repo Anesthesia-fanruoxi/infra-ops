@@ -391,6 +391,248 @@ check(/border-bottom:\s*1px dashed/.test(ruleDocsHead) && !/border-radius/.test(
     '新建视图：转圈只盖右侧索引列表，不阻塞整个抽屉')
 }
 
+// 12e. 漏洞修复工具（RHEL 安全公告扫描 → 修复计划表；用户口径「只出修复计划表，只做 RHEL，
+//      不需要全部一键修复」）：页面存在、能选主机扫描、整页不提供任何执行入口。
+{
+  const patchTpl = String((sandbox.LinuxPatchPage && sandbox.LinuxPatchPage.template) || '')
+  check(!!sandbox.LinuxPatchPage && /@click="startScan"/.test(patchTpl) && patchTpl.indexOf('生成修复计划') >= 0,
+    '漏洞修复页必须存在且有「生成修复计划」入口（window.LinuxPatchPage）')
+  check(/type="selection"/.test(patchTpl) && patchTpl.indexOf('不会执行删除、重启、停服') >= 0,
+    '漏洞修复：必须先勾选主机才能扫描；执行口径必须写明「只升级、不删除不重启」（铁律）')
+  check(/<el-drawer v-model="drawerOpen"/.test(patchTpl) && patchTpl.indexOf('修复计划') >= 0,
+    '漏洞修复：生成修复计划要用抽屉展示进度与结果（生成后直接可见）')
+  // 表格铺满抽屉剩余高度 + 行内「复制修复/复制验证」命令列（用户口径「直接下拉铺满，并且需要提供验证和修复命令」）
+  check(patchTpl.indexOf('linuxpatch-drawer') >= 0 && patchTpl.indexOf('lp-table-wrap') >= 0 && /height="100%"/.test(patchTpl),
+    '漏洞修复：计划表要铺满抽屉剩余高度（wrapper + height="100%"）')
+  // 主页主机表同样整页铺满 + 标签过滤下拉（用户口径「主机展示框下拉铺满展示，并且支持标签过滤」）
+  check(patchTpl.indexOf('lp-host-table-wrap') >= 0 && patchTpl.indexOf('tagFilter') >= 0 && patchTpl.indexOf('全部标签') >= 0,
+    '漏洞修复：主页主机表要铺满页面剩余高度（lp-host-table-wrap）且带标签过滤下拉')
+  // 最后一列「操作」列（用户口径「不要执行修复（头部批量）、复制修复改成修复、去掉复制检测，最后一列就是操作列」）
+  check(patchTpl.indexOf('@click="openExec(row)"') >= 0 && patchTpl.indexOf('label="操作"') >= 0 &&
+    patchTpl.indexOf('复制检测') < 0 && patchTpl.indexOf('@click="openExec"') < 0,
+    '漏洞修复：最后一列是操作列（行内「修复」逐条执行）；头部批量「执行修复」与复制检测已去掉')
+  // 修复影响（用户口径「例如更新 docker 会导致 docker 重启…需要标注一下」；后用户要求「加一个影响列」）：
+  // 表格独立「修复影响」列直接展示内容（多条合并、超长悬浮看全）；执行路径（确认框/开始提示）也带影响
+  check(patchTpl.indexOf('label="修复影响"') >= 0 && patchTpl.indexOf('row.impacts') >= 0 &&
+    patchTpl.indexOf('execImpactText') >= 0,
+    '漏洞修复：修复影响要有独立列（内容直显）+ 执行确认框/开始提示带影响')
+  // 一键修复（用户口径「去掉人为的一个一个点击」）：只收 无需重启 且 无修复影响 的条目，跳过项逐条处理
+  check(patchTpl.indexOf('一键修复') >= 0 && patchTpl.indexOf('oneClickPlan') >= 0 && patchTpl.indexOf('oneClickExec') >= 0,
+    '漏洞修复：要有「一键修复」（范围排除 需重启/影响业务，进度走执行面板实时可见）')
+  // 确认框（仅需重启时弹出）里的命令要填真实公告号，不用「…」通用占位
+  check(patchTpl.indexOf('execIds || (execRow && execRow.id)') >= 0 && patchTpl.indexOf('需重启主机才生效') >= 0,
+    '漏洞修复：需重启确认框要说明拦截原因 + 填真实命令（--advisory=<公告号>）')
+  // 执行结果明细：块输出不分成败都展示（"Nothing to do" 可诊断）+ no_op 提示
+  check(patchTpl.indexOf('v-if="ck.tail"') >= 0 && patchTpl.indexOf('ck.no_op') >= 0 &&
+    patchTpl.indexOf('!ck.ok && ck.tail') < 0,
+    '漏洞修复：结果明细的块输出要全量展示（成功块也显示，附 Nothing to do 提示）')
+  // 弹框尺寸口径（用户）：宽 50%、上下各留 15%，正文内部滚动
+  check(patchTpl.indexOf('width="50%"') >= 0 && patchTpl.indexOf('top="15vh"') >= 0 &&
+    patchTpl.indexOf('lp-exec-res-dlg') >= 0,
+    '漏洞修复：执行结果弹框要宽 50%、上下留 15%（正文限高内部滚动）')
+  check(patchTpl.indexOf('涉及主机') >= 0 && patchTpl.indexOf('涉及软件包') >= 0 && patchTpl.indexOf('el-tooltip') >= 0,
+    '漏洞修复：计划表要按公告聚合——涉及主机/软件包计数列 + 悬浮出明细（el-tooltip）')
+  // CVE 编号列（用户口径：对齐阿里云显示 CVE 相关编号；编号来自 updateinfo 引用，--with-cve 采集）
+  check(patchTpl.indexOf('label="CVE"') >= 0 && patchTpl.indexOf('row.cves') >= 0,
+    '漏洞修复：计划表要有 CVE 编号列（聚合去重 + 悬浮完整列表）')
+  // 重启属性过滤（用户口径「生产服务器不能重启，加一个过滤需要重启/不需要重启」）
+  check(patchTpl.indexOf('restartFilter') >= 0 && patchTpl.indexOf('不需重启') >= 0 && patchTpl.indexOf('重启：不限') >= 0,
+    '漏洞修复：计划表要有重启属性过滤（不需重启 / 建议重启）')
+  // v2 远程执行（用户口径「直接在服务器上执行，拦截需要重启的就好」）：
+  // 执行入口 + 需重启默认拦截（显式勾选放开）+ 显式确认 + dnf history 回退提示 + 结果明细
+  check(patchTpl.indexOf('执行修复') >= 0 && patchTpl.indexOf('execIncludeRestart') >= 0 &&
+    patchTpl.indexOf('我已确认执行范围与业务影响') >= 0 && patchTpl.indexOf('dnf history undo') >= 0 &&
+    patchTpl.indexOf('execResults') >= 0,
+    '漏洞修复：要有执行修复入口 + 需重启拦截 + 显式确认（生产护栏）')
+  // 执行后自动验证 + 待重启展示（用户口径「每次执行修复之后自行验证，需要重启的则提示需要重启，并且显示待重启」）
+  check(patchTpl.indexOf('待重启') >= 0 && patchTpl.indexOf('reboot_required') >= 0 &&
+    patchTpl.indexOf('自动验证') >= 0 && patchTpl.indexOf('已验证修复') >= 0 && patchTpl.indexOf('未生效') >= 0,
+    '漏洞修复：执行后自动验证（已验证/未生效）+ 待重启标签与提示')
+  // 扫描概览正常完成收起 + 执行面板完成即收起（用户口径：完成改 2 秒卡片通知、点击查看详情；概览不常驻）
+  check(patchTpl.indexOf('scanPanelVisible') >= 0 && patchTpl.indexOf("execTask && execTask.phase !== 'done'") >= 0,
+    '漏洞修复：扫描概览与执行面板都要按完成态收起（完成后改卡片通知）')
+  // 抽屉美化（用户口径「美化一下修复计划的抽屉样式和表单」）：概览面板 + 计划头 + 统计药丸 + 操作条 + 表脚提示
+  check(patchTpl.indexOf('lp-overview') >= 0 && patchTpl.indexOf('lp-plan-head') >= 0 &&
+    patchTpl.indexOf('lp-stat main') >= 0 && patchTpl.indexOf('lp-toolbar') >= 0 && patchTpl.indexOf('lp-foot-note') >= 0,
+    '漏洞修复：抽屉美化结构要齐（概览面板 / 计划头 / 统计药丸 / 操作条 / 表脚提示）')
+  const cssSrc2 = fs.readFileSync(path.join(ROOT, 'template', 'static', 'style.css'), 'utf8')
+  check(cssSrc2.indexOf('.linuxpatch-drawer .el-drawer__body') >= 0 && cssSrc2.indexOf('.lp-table-wrap') >= 0 &&
+    cssSrc2.indexOf('.lp-host-table-wrap') >= 0 && cssSrc2.indexOf(':has(.tool-page--linuxpatch)') >= 0,
+    'style.css：漏洞修复主页与抽屉都要有弹性列布局（表格吃满剩余高度）')
+  check(cssSrc2.indexOf('.el-drawer.linuxpatch-drawer .el-drawer__header') >= 0 && cssSrc2.indexOf('.lp-stat') >= 0,
+    'style.css：抽屉头部绿调条 + 统计药丸样式要存在')
+  check(cssSrc2.indexOf('.lp-exec-note') >= 0 && cssSrc2.indexOf('.lp-exec-tail') >= 0 &&
+    cssSrc2.indexOf('.lp-exec-res-dlg { height: 70vh') >= 0 &&
+    cssSrc2.indexOf('.lp-exec-res-dlg .lp-exec-chunk .lp-exec-tail') >= 0 &&
+    cssSrc2.indexOf('.lp-exec-res-dlg .el-dialog__body') >= 0,
+    'style.css：结果弹框定高 70vh（上下各留 15%）+ 块日志框向下铺满样式要存在')
+  // 反向断言：主机默认不预选（用户口径「默认不全选」）
+  const patchSrc = fs.readFileSync(path.join(ROOT, 'template', 'static', 'pages', 'linuxpatch.js'), 'utf8')
+  check(patchSrc.indexOf('toggleRowSelection') < 0 && patchSrc.indexOf('默认勾选') < 0,
+    '漏洞修复：主机默认不预选（不得自动勾选 RHEL 系主机）')
+  // app.js 在冒烟里是被 SKIP 的（沙箱不加载它，避免拉起整个外壳）：直接读文件校验注册三处
+  const appSrc2 = fs.readFileSync(path.join(ROOT, 'template', 'static', 'app.js'), 'utf8')
+  check(appSrc2.indexOf("'linuxpatch'") >= 0 && appSrc2.indexOf('page-linuxpatch') >= 0
+    && appSrc2.indexOf('linuxpatch:') >= 0,
+    'app.js 要注册漏洞修复页（导航/路由/组件三处）')
+  check(appSrc2.indexOf("linuxpatch: { title: '漏洞修复'") >= 0,
+    'INFRA_ROUTES 要有漏洞修复条目（AI 记录组件按它显示菜单名）')
+}
+
+// 12i. 主机安全审计（hostsec，v1 仅 Rocky）：
+//      口径上锁——采集只读（前端无传命令入口）、AI 只解读拉回本地的文本。
+{
+  const hsSrc = fs.readFileSync(path.join(ROOT, 'template', 'static', 'pages', 'hostsec.js'), 'utf8')
+  const hsTpl = String((sandbox.HostsecPage && sandbox.HostsecPage.template) || '')
+  check(!!sandbox.HostsecPage && /@click="startScan"/.test(hsTpl) && hsTpl.indexOf('分析所选') >= 0,
+    '主机安全页必须存在且有「分析所选」入口（window.HostsecPage）')
+  // 每台主机自己的「分析 / 最近 / 记录」三个入口（用户口径：结果不再铺在页面上）
+  check(hsTpl.indexOf('analyzeOne(row)') >= 0 && hsTpl.indexOf('openLatest(row)') >= 0
+    && hsTpl.indexOf('openRecords(row)') >= 0,
+    '主机安全页每行要有「分析 / 最近 / 记录」三个入口')
+  check(hsTpl.indexOf('v-if="task"') < 0 && hsTpl.indexOf('reports.length') < 0 && hsTpl.indexOf('查看结果') < 0,
+    '主机安全页不该再有「体检进度 / 体检结果」区块（用户口径：去掉；进度改由每行状态与按钮 loading 承担）')
+  // AI 弹框防误点：点遮罩不关，只能 ✕ 或 ESC
+  check(/:close-on-click-modal="false"/.test(hsTpl) && /:close-on-press-escape="true"/.test(hsTpl),
+    '主机安全：AI 解读弹框必须点遮罩不关、只能 ✕/ESC 关（防误点）')
+  const hsHtml = fs.readFileSync(path.join(ROOT, 'template', 'index.html'), 'utf8')
+  check(hsHtml.indexOf('/static/pages/hostsec.js') >= 0,
+    'index.html 必须引入 hostsec.js')
+  check(hsTpl.indexOf('AI 安全报告') >= 0
+    && hsTpl.indexOf('AI 安全报告（规则发现项 + 采集回本机的原始素材做融合关联分析，不接触主机）') >= 0,
+    '主机安全页要有「AI 安全报告」入口，且面板写明「发现项+原始素材融合分析、不接触主机」口径（锚点钉在面板头，防多处分文案假绿）')
+  // SSE 直连桥：路径必须自带 /api 前缀（与 grok/导入分析同一条通道）
+  check(hsSrc.indexOf("sse.post('/api/hostsec/ai'") >= 0,
+    '主机安全：AI 安全报告必须走 __INFRA_SSE__.post(/api/hostsec/ai)（普通请求会被 15s 超时打断）')
+  check(hsSrc.indexOf('报告') >= 0 && hsSrc.indexOf('hostsec/report/detail') >= 0,
+    '主机安全：历史报告要能回看（/hostsec/report/detail）')
+  const hsApp = fs.readFileSync(path.join(ROOT, 'template', 'static', 'app.js'), 'utf8')
+  check(hsApp.indexOf("'hostsec'") >= 0 && hsApp.indexOf('page-hostsec') >= 0 && hsApp.indexOf('hostsec:') >= 0,
+    'app.js 要注册主机安全页（导航/路由/组件三处）')
+  const hsCss = fs.readFileSync(path.join(ROOT, 'template', 'static', 'style.css'), 'utf8')
+  check(hsCss.indexOf('.hs-finding') >= 0 && hsCss.indexOf('.hs-ai-body') >= 0,
+    'style.css：发现项卡片与 AI 安全报告面板样式要存在')
+  // 每个工具页都必须补自己的 intro 底色：.tool-intro 基础规则只有 color:#fff 没有 background，
+  // 漏掉就会出现「白字落在浅底上」——文案几乎不可见（用户实测踩到）。
+  check(hsCss.indexOf('.tool-page--hostsec .tool-intro') >= 0,
+    'style.css：主机安全的 .tool-intro 必须补专属渐变底色，否则白字落在浅底上不可见')
+  check(hsCss.indexOf(':has(.tool-page--hostsec)') >= 0,
+    'style.css：主机安全页要有整页限高范式（intro 与主机面板固定、表格在面板内滚动，照 linuxpatch）')
+  // AI 解读的 Markdown 渲染：模型按固定结构输出 Markdown（含围栏代码块），前端必须渲染成 HTML，
+  // 否则用户看到的是 `##`、`**` 原文（用户实测截图）。renderMd/escapeHtml 是纯函数，直接单测。
+  const hsMk = sandbox.HostsecPage || {}
+  check(typeof hsMk.renderMd === 'function' && typeof hsMk.escapeHtml === 'function',
+    '主机安全：renderMd / escapeHtml 必须挂在 HostsecPage 上（可直接单测）')
+  if (typeof hsMk.renderMd === 'function') {
+    const md = hsMk.renderMd('## 总体结论\n**危险**：root 直连\n- 一\n- 二\n一个段落\n\n' +
+      '```bash\ndnf install -y audit\nsystemctl enable --now auditd\n```\n')
+    check(md.indexOf('<h2>总体结论</h2>') >= 0, 'renderMd：## 标题没渲染成 h2，实际: ' + md)
+    check(md.indexOf('<strong>危险</strong>') >= 0, 'renderMd：**粗体** 没渲染: ' + md)
+    check(md.indexOf('<ul>') >= 0 && md.indexOf('<li>一</li>') >= 0, 'renderMd：无序列表没渲染: ' + md)
+    check(md.indexOf('<p>一个段落</p>') >= 0, 'renderMd：普通段落没渲染成 p: ' + md)
+    check(md.indexOf('class="md-code"') >= 0 && md.indexOf('class="md-copy"') >= 0,
+      'renderMd：围栏代码块要带「复制」按钮: ' + md)
+    check(md.indexOf('dnf install -y audit\nsystemctl enable --now auditd') >= 0,
+      'renderMd：代码块内容要原样保留（换行不能丢）: ' + md)
+    // 流式未收完的围栏也要按代码块渲染，否则半截命令会退化成正文
+    check(hsMk.renderMd('```bash\ndnf up').indexOf('md-code') >= 0,
+      'renderMd：未闭合的围栏也要按代码块渲染（流式中间态）')
+    // 注入防线：AI 文本经 v-html 插入，模型输出里的尖括号必须先转义
+    const evil = hsMk.renderMd('<img src=x onerror=alert(1)>')
+    check(evil.indexOf('<img') < 0 && evil.indexOf('&lt;img') >= 0,
+      'renderMd：必须转义 HTML（防 v-html 注入）: ' + evil)
+    check(hsMk.escapeHtml('a<b>&"c\'') === 'a&lt;b&gt;&amp;&quot;c&#39;',
+      'escapeHtml：转义结果不对: ' + hsMk.escapeHtml('a<b>&"c\''))
+  }
+  check(hsTpl.indexOf('v-html="aiHtml"') >= 0 && hsTpl.indexOf('@click="onAiClick"') >= 0,
+    '主机安全：AI 解读必须用 v-html 渲染 Markdown，并由 onAiClick 代理代码块复制（别退回纯文本插值）')
+  check(hsSrc.indexOf('md-copy') >= 0 && hsSrc.indexOf('hs-advice-cmd') >= 0,
+    '主机安全：发现项的「建议」要给成代码块并可一键复制（copyText）')
+  // 流式输出体验（用户口径）：生成中/生成完毕状态、输出自动滚动、
+  // 弹框宽 85% 高 80vh 上下各留 10%、AI 报告导出 md。
+  check(hsTpl.indexOf('ref="aiBody"') >= 0 && hsTpl.indexOf('@scroll="onAiScroll"') >= 0,
+    '主机安全：AI 报告正文要挂 ref/scroll 监听（输出自动滚动的前提）')
+  check(hsTpl.indexOf('生成中') >= 0 && hsTpl.indexOf('生成完毕') >= 0,
+    '主机安全：报告生成要有「生成中 / 生成完毕」状态提示')
+  check(hsTpl.indexOf('exportAI') >= 0 && hsTpl.indexOf('导出 MD') >= 0,
+    '主机安全：AI 报告要能导出 MD（按钮 + exportAI）')
+  check(hsSrc.indexOf('FileService.SaveTextFile') >= 0 && hsSrc.indexOf('导出 MD 需要在桌面应用中运行') >= 0,
+    '主机安全：导出 MD 必须走桌面桥 FileService.SaveTextFile；非桌面环境要明说不可用（不静默降级）')
+  check(hsSrc.indexOf("'# AI 安全报告 · '") >= 0 && hsSrc.indexOf('导出时间：') >= 0 && hsSrc.indexOf('head + text') >= 0,
+    '主机安全：导出 MD 要前置文档头部（# 标题 + 主机/OS/体检时间/导出时间），否则单独打开文件没有上下文')
+  check(/aiPin/.test(hsSrc) && hsSrc.indexOf('scrollAiBottom') >= 0 && hsSrc.indexOf('onAiScroll') >= 0,
+    '主机安全：输出自动滚动要有贴底判定（用户回翻历史时不抢滚动条）')
+  check(hsTpl.indexOf('width="85%"') >= 0 && hsTpl.indexOf('top="10vh"') >= 0,
+    '主机安全：AI 弹框宽 85%、距顶 10vh（高 80vh 在样式里定）')
+  check(hsCss.indexOf('.hs-ai-dialog { height: 80vh') >= 0 && hsCss.indexOf('.hs-ai-status.is-run') >= 0
+    && hsCss.indexOf('.hs-ai-status.is-done') >= 0,
+    'style.css：AI 弹框定高 80vh，且「生成中/生成完毕」两态徽标样式齐备')
+  // renderMd 渲染增强：表格/引用/分隔线/链接/斜体（AI 报告常用结构，用户反馈过渲染问题）
+  const md2 = hsMk.renderMd(['| 项 | 结论 |', '|---|---|', '| root | 直连 |', '', '> 引用一行', '', '---', '',
+    '见 [文档](https://example.com/x) 与 *斜体*', ''].join('\n'))
+  check(md2.indexOf('<table>') >= 0 && md2.indexOf('<th>项</th>') >= 0 && md2.indexOf('<td>直连</td>') >= 0,
+    'renderMd：表格没渲染: ' + md2)
+  check(md2.indexOf('<blockquote>') >= 0 && md2.indexOf('<hr>') >= 0,
+    'renderMd：引用 / 分隔线没渲染: ' + md2)
+  check(md2.indexOf('href="https://example.com/x"') >= 0 && md2.indexOf('>文档</a>') >= 0
+    && md2.indexOf('<em>斜体</em>') >= 0,
+    'renderMd：链接 / 斜体没渲染: ' + md2)
+  check(md2.indexOf('|---|') < 0 && md2.indexOf('| 项 |') < 0 && md2.indexOf('<p>---</p>') < 0,
+    'renderMd：表格分隔行与原始管道符不能漏进输出: ' + md2)
+  // 渲染加固（用户实测报告样例复现的两处）：
+  // ① 行内代码里的孤立 *（端口通配 `*:`）不能和 ** 的星号错配——否则粗体被撕开、漏出裸星号；
+  // ② 嵌套列表（大项 + 子项）要挂在父项里，不能拍平成同级或断成两个列表。
+  const md3 = hsMk.renderMd('**自研/代理进程直挂 `*:` 端口**：`cicd-agent*:9000`')
+  check(md3.indexOf('<strong>自研/代理进程直挂 <code>*:</code> 端口</strong>') >= 0,
+    'renderMd：**…`*`…** 必须整体渲染（代码里的星号不能撕开粗体）: ' + md3)
+  check(md3.indexOf('**') < 0 && md3.indexOf('<code>cicd-agent*:9000</code>') >= 0,
+    'renderMd：不该漏出孤立星号，行内代码要原样保留: ' + md3)
+  const md4 = hsMk.renderMd('- 结构分三类：\n  1. 甲\n  2. 乙\n- 下一项\n')
+  check(md4.indexOf('<ul><li>结构分三类：<ol><li>甲</li><li>乙</li></ol></li><li>下一项</li></ul>') >= 0,
+    'renderMd：嵌套列表要挂在父项里（ul>li>ol>li 且逐层闭合）: ' + md4)
+  const md5 = hsMk.renderMd('- 大项：\n  - 子项一\n  - 子项二\n- 第二项\n')
+  check(md5.indexOf('<ul><li>大项：<ul><li>子项一</li><li>子项二</li></ul></li><li>第二项</li></ul>') >= 0,
+    'renderMd：同类嵌套（ul>li>ul）要正确闭合: ' + md5)
+  // 通配端口写法（*:9000 / *:24321 平铺）不能两两配对成假斜体（用户实测报告表格复现）
+  const md6 = hsMk.renderMd('| 端口 | 进程 |\n|---|---|\n| *:9000 / *:24321 / *:45145 | agent |\n')
+  check(md6.indexOf('<em>') < 0 && md6.indexOf('*:9000 / *:24321 / *:45145') >= 0,
+    'renderMd：*:端口 通配不能配成假斜体（表格单元格里也是）: ' + md6)
+  // 表格里的 \| 转义（GFM：单元格内管道符要写 \|，AI 实测到处在用）：
+  // 必须还原成一个格子，不能切成多格、更不能漏出反斜杠（用户实测账户表格列错乱）
+  const md7 = hsMk.renderMd('| 账户 | 判定 |\n|---|---|\n| `root\\|0\\|/bin/bash` | 正常 |\n')
+  check(md7.indexOf('<code>root|0|/bin/bash</code>') >= 0 && md7.indexOf('\\') < 0,
+    'renderMd：单元格内 \\| 要还原成 |（不切多格、不留反斜杠）: ' + md7)
+  check((md7.match(/<td>/g) || []).length === 2,
+    'renderMd：带 \\| 的表格行应恰好 2 个单元格: ' + md7)
+  // 编号列表被标题/段落打断后要按源序号续号（风险清单 **高/中/低** 分组实测踩到）：
+  // 不带 start 第二段会从 1 重新编号，4-10 显示成 1-7
+  const md8 = hsMk.renderMd('1. 一\n\ntext\n\n4. 四\n')
+  check(md8.indexOf('<ol start="4">') >= 0,
+    'renderMd：被打断的编号列表要带 start 续号: ' + md8)
+}
+
+// 12f. 修复记录（用户口径「审计日志里面加上修复记录标签，详细记录操作记录：执行的命令/修复的结果/
+//      执行时间等」）+ 漏洞修复导航移入「工具」组（用户口径「将漏洞修复移到工具里面」）。
+{
+  const auditTpl = String((sandbox.AuditPage && sandbox.AuditPage.template) || '')
+  check(!!sandbox.AuditPage && auditTpl.indexOf('修复记录') >= 0 && auditTpl.indexOf("tab==='patch'") >= 0,
+    '审计页要有「修复记录」页签（window.AuditPage）')
+  check(auditTpl.indexOf('执行时间') >= 0 && auditTpl.indexOf('show-overflow-tooltip') >= 0 &&
+    auditTpl.indexOf('pDetailDlg') >= 0 &&
+    typeof (sandbox.AuditPage.methods && sandbox.AuditPage.methods.loadPatch) === 'function',
+    '修复记录要展示：执行时间/主机/公告/结果/事务号/耗时/命令（截断）+ 输出明细弹框')
+  const appSrc3 = fs.readFileSync(path.join(ROOT, 'template', 'static', 'app.js'), 'utf8')
+  const iTools = appSrc3.indexOf('>工具</div>')
+  const iPatchNav = appSrc3.indexOf("'nav','linuxpatch'")
+  const iAuditGroup = appSrc3.indexOf('>安全审计</div>')
+  check(iTools >= 0 && iPatchNav > iTools && iAuditGroup > iPatchNav,
+    '漏洞修复导航要移入「工具」分组（位于安全审计组之前）')
+  // 用户口径：主机安全也放「工具」里，紧跟漏洞修复之后
+  const iHostsecNav = appSrc3.indexOf("'nav','hostsec'")
+  check(iHostsecNav > iPatchNav && iHostsecNav < iAuditGroup,
+    '主机安全导航要在「工具」组、紧跟漏洞修复之后（用户口径：放到工具里面，漏洞修复下面）')
+}
+
 // 13. 索引模板「可视化创建」：请求体由 es_template_build.js 的纯函数拼装，
 //     这里**直接调用**它们做真值断言（纯逻辑用源码文本匹配是测不出错的）。
 //     断言的核心是「与线上既有四个索引模板等价」：公共层与索引模板的切分口径、
@@ -797,6 +1039,96 @@ check(/window\.RedisUtil/.test(rSrc[R_EXP]) && /window\.RedisUtil/.test(rSrc[R_V
 for (const rel of [R_VAL, R_EXP, R_PAGE]) {
   check(!/'(?:DEL|SET|LPUSH|RPUSH|SADD|HSET|ZADD|FLUSHDB|FLUSHALL|EXPIRE|RENAME|CONFIG)'/.test(rSrc[rel]),
     rel + ' 出现写命令字样：本工具承诺只读')
+}
+
+// 20. MySQL 工作台「选中执行」（2026-10-21 用户需求：编辑器里选中一段要能只跑这一段）。
+//     一次锁三件容易悄悄坏掉的事：
+//     ① HTML 注释闭合符写错（`*/` 而不是 `-->`）会把后续标签整段吞进注释——本轮实打实踩过：
+//        工具栏只剩一半，而语法检查、组件装配、标识符断言全绿（注释里根本没有标识符可查）；
+//     ② 待执行文本必须「选中优先」，且不能拿 data 里可能还没同步的选区去判断；
+//     ③ 按钮文案 runLabel 必须是 computed（落在 methods 里被裸引用会渲染成函数对象）。
+// 20a. MySQL 各组件模板的 HTML 注释配平
+//    style.css 不在 index.html 的 <script src> 清单里（是 <link>），要单独读来断言样式契约
+const cssText = fs.readFileSync(path.join(ROOT, 'template', 'static', 'style.css'), 'utf8')
+const MYSQL_COMPS = ['MySQLTree', 'MySQLGrid', 'MySQLTableDetail', 'MySQLAI', 'MySQLLogs',
+  'MySQLWorkbench', 'MySQLExport', 'MySQLImport']
+for (const g of MYSQL_COMPS) {
+  const tpl = String((sandbox[g] && sandbox[g].template) || '')
+  const nOpen = (tpl.match(/<!--/g) || []).length
+  const nClose = (tpl.match(/-->/g) || []).length
+  check(nOpen === nClose, g + ' 模板 HTML 注释未配平（<!-- ×' + nOpen + ' / --> ×' + nClose
+    + '）：未闭合会把后面的标签整段吞掉')
+}
+
+// 20b. 选中优先：pickRunText 直接读 textarea 现状（不依赖 selectionchange 是否已同步进 data）
+const WB = sandbox.MySQLWorkbench
+check(!!WB && !!WB.methods && typeof WB.methods.pickRunText === 'function',
+  'MySQLWorkbench.methods.pickRunText 缺失（选中执行取待执行文本的唯一出口）')
+if (WB && WB.methods && typeof WB.methods.pickRunText === 'function') {
+  const ALL = 'SELECT 1;\n\nSELECT 2;'
+  const a = ALL.indexOf('SELECT 2')
+  const ed = (v, s, e) => ({ value: v, selectionStart: s, selectionEnd: e })
+  const pick = (sql, editor) => WB.methods.pickRunText.call({ sql: sql, $refs: { editor: editor } })
+  check(pick(ALL, ed(ALL, a, ALL.length)) === 'SELECT 2;', '选中第二段时必须只执行选中段')
+  check(pick(ALL, ed(ALL, 0, 0)) === ALL, '没有选区时必须执行全文')
+  check(pick(ALL, ed(ALL, 9, a)) === ALL, '只选中空白时必须按「没选」处理，退回全文')
+  check(pick(ALL, ed('旧内容', 0, 8)) === ALL,
+    'textarea 尚未刷成新内容（el.value !== sql）时不得拿旧选区切片——「查询数据」刚改写就执行的路径')
+  check(pick(ALL, null) === ALL, '没有编辑器引用时要退回全文而不是抛错')
+}
+
+// 20c. 按钮文案与「已选 N 行」提示（都必须是 computed：模板裸引用）
+if (WB && WB.computed) {
+  const ALL = 'SELECT 1;\n\nSELECT 2;'
+  const a = ALL.indexOf('SELECT 2')
+  // computed 之间互相引用，假 ctx 要用 getter 把它们接起来
+  const selCtx = (sql, s, e) => {
+    const c = { sql: sql, selStart: s, selEnd: e }
+    Object.defineProperty(c, 'selText', { get() { return WB.computed.selText.call(c) } })
+    Object.defineProperty(c, 'hasSelection', { get() { return !!c.selText } })
+    Object.defineProperty(c, 'selLines', { get() { return c.hasSelection ? c.selText.split('\n').length : 0 } })
+    return c
+  }
+  check(WB.computed.runLabel.call(selCtx(ALL, a, ALL.length)) === '执行选中',
+    '有选中段时执行按钮文案必须是「执行选中」')
+  check(WB.computed.runLabel.call(selCtx(ALL, 0, 0)) === '执行', '没选中时执行按钮文案必须回到「执行」')
+  check(WB.computed.selLines.call(selCtx(ALL, a, ALL.length)) === 1, '选中段的行数应为 1')
+  check(WB.computed.hasSelection.call(selCtx(ALL, 9, a)) === false, '纯空白选区不算选中')
+}
+
+// 20e. 编辑器高度拖拽条（用户口径：手柄要输入框底边那条横线，不要右下角手柄；
+//      往下拖给结果区只留 10%，往上拖给编辑器只留 10%）。
+//      行为断言：拿假 $el 量出上下限，验「拖到极限时另一边到底剩多少」，而不是比对某个常量。
+if (WB && WB.methods && typeof WB.methods.editorLimits === 'function'
+  && typeof WB.methods.clampEditorHeight === 'function') {
+  const fake = {
+    '.mysql-main': { clientHeight: 600 },
+    '.mysql-editor-bar': { offsetHeight: 30 },
+    '.mysql-splitter': { offsetHeight: 10 },
+    '.mysql-main > .mysql-tabs': { offsetHeight: 34 }
+  }
+  const limCtx = { $el: { querySelector: sel => fake[sel] || null } }
+  const lim = WB.methods.editorLimits.call(limCtx)
+  // 固定件：工具栏 30 + 下边距 8 + 拖条 10 + 页签 34 + 下边距 8
+  const fixed = 30 + 8 + 10 + 34 + 8
+  check(Math.abs(lim.min - 60) <= 1, '往上拖到底时编辑器应剩容器高度的 10%，实际 ' + lim.min + 'px')
+  const paneH = 600 - fixed - lim.max
+  check(Math.abs(paneH - 60) <= 1, '往下拖到底时结果区应剩容器高度的 10%，实际 ' + paneH + 'px')
+  const clampCtx = { editorLimits: () => lim }
+  check(WB.methods.clampEditorHeight.call(clampCtx, 9999) === lim.max, '拖动高度必须夹到上限')
+  check(WB.methods.clampEditorHeight.call(clampCtx, -500) === lim.min, '拖动高度必须夹到下限')
+  check(WB.methods.clampEditorHeight.call(clampCtx, 300) === 300, '区间内的高度必须原样保留')
+
+  const wbTpl = String((WB.template) || '')
+  check(/class="mysql-splitter"/.test(wbTpl) && /@mousedown="startResize"/.test(wbTpl),
+    '工作台必须有底边横条并绑定 startResize（原生右下角手柄要换掉）')
+  check(/\.mysql-splitter\s*\{[^}]*cursor:\s*row-resize/.test(cssText),
+    '.mysql-splitter 必须是行拖拽光标（row-resize）')
+  check(/\.mysql-splitter:hover::before[^{]*\{[^}]*var\(--brand\)/.test(cssText),
+    '.mysql-splitter hover 态必须变品牌色（用户口径：鼠标移上去高亮蓝色）')
+  check(/\.mysql-editor\s*\{[^}]*resize:\s*none/.test(cssText)
+    && !/\.mysql-editor\s*\{[^}]*resize:\s*vertical/.test(cssText),
+    '.mysql-editor 必须是 resize:none —— 留着 vertical 右下角手柄又会冒出来')
 }
 
 // 17. 前端 API 路径 vs 后端路由注册（首次上锁）。
@@ -1683,6 +2015,405 @@ async function explainFlow(comp) {
 
 // ⑬ 数据导入的行为断言（用户口径）：两阶段确认 / 预览与类型可改 / 真跑关超时 /
 //     进度与取消靠 progress_key / 「检查」SSE 出结果后「预览」才可用。
+// 漏洞修复页行为：RHEL 判定 / 严重级映射 / 扫描完成自动拉计划表 / 筛选
+async function linuxpatchFlow(comp) {
+  if (!comp) return
+  check(comp.methods.isSupportedOS.call(comp, 'Red Hat Enterprise Linux 8.9') &&
+    comp.methods.isSupportedOS.call(comp, 'CentOS Linux 7') &&
+    comp.methods.isSupportedOS.call(comp, 'Rocky Linux 9.3') &&
+    comp.methods.isSupportedOS.call(comp, 'AlmaLinux 9') &&
+    comp.methods.isSupportedOS.call(comp, 'Debian GNU/Linux 12') &&
+    comp.methods.isSupportedOS.call(comp, 'Ubuntu 22.04.4 LTS') &&
+    comp.methods.isSupportedOS.call(comp, 'Linux Mint 21.3'),
+    '漏洞修复：支持判定要对（RHEL 系 / Debian / Ubuntu 含衍生版）')
+  check(!comp.methods.isSupportedOS.call(comp, 'openSUSE Leap 15.5') &&
+    !comp.methods.isSupportedOS.call(comp, 'Alpine Linux 3.19'),
+    '漏洞修复：不支持的发行版要能识别（openSUSE/Alpine）')
+  const types = ['Critical', 'Important', 'Moderate', 'Low'].map(s => comp.methods.sevTagType.call(comp, s)).join(',')
+  check(types === 'danger,warning,primary,info', '漏洞修复：严重级配色映射要对: ' + types)
+
+  // 主页主机表：标签过滤下拉去重列出主机标签，且与关键字联合过滤（用户口径「支持标签过滤」）
+  const h = Object.assign({}, comp.methods, comp.data(), { hosts: [
+    { id: 1, name: 'web-1', ip: '1.1.1.1', tag: 'prod' },
+    { id: 2, name: 'web-2', ip: '1.1.1.2', tag: 'test' },
+    { id: 3, name: 'db-1', ip: '1.1.1.3', tag: 'prod' },
+    { id: 4, name: 'web-3', ip: '1.1.1.4', tag: '' }
+  ] })
+  check(comp.computed.tagOptions.call(h).join(',') === 'prod,test',
+    '漏洞修复：标签过滤下拉要按主机表去重列出标签（空标签不列）')
+  h.tagFilter = 'prod'
+  check(comp.computed.filteredHosts.call(h).length === 2, '漏洞修复：标签过滤生效')
+  h.kw = 'db'
+  check(comp.computed.filteredHosts.call(h).length === 1 && comp.computed.filteredHosts.call(h)[0].name === 'db-1',
+    '漏洞修复：标签过滤与关键字联合生效')
+  h.tagFilter = ''
+  h.kw = ''
+  check(comp.computed.filteredHosts.call(h).length === 4, '漏洞修复：清掉标签过滤后恢复全量')
+
+  // 默认不全选：加载主机后不得自动勾选（用户口径「默认不全选」），勾选全部交给用户
+  const hl = Object.assign({}, comp.methods, comp.data(), {
+    $refs: { hostTable: { toggleRowSelection: () => { hl._toggled = true } } },
+    $nextTick: (f) => { if (f) f() }
+  })
+  sandbox.api = { get: () => Promise.resolve({ code: 0, data: { list: [
+    { id: 1, name: 'web-1', ip: '1.1.1.1', info_json: '{"os":"Rocky Linux 9.3"}' }
+  ] } }) }
+  await comp.methods.loadHosts.call(hl)
+  check(!hl._toggled && hl.selected.length === 0, '漏洞修复：加载主机后默认不全选（勾选交给用户）')
+
+  const gets = []
+  sandbox.api = {
+    get: (url) => {
+      gets.push(url)
+      if (url.indexOf('/linuxpatch/plan') >= 0) {
+        return Promise.resolve({ code: 0, data: { rows: [
+          { host_id: 1, host_name: 'web-1', host_ip: '1.1.1.1', id: 'RHSA-1', kind: 'RHSA', severity: 'Critical', package: 'glibc', installed: '2.28-1', fixed: '2.28-2', restart: true, cves: ['CVE-2024-2962', 'CVE-2024-2961'], impact: '会重启 Docker 守护进程，运行中的容器可能短暂中断' },
+          { host_id: 1, host_name: 'web-1', host_ip: '1.1.1.1', id: 'RHSA-1', kind: 'RHSA', severity: 'Critical', package: 'glibc-common', installed: '2.28-1', fixed: '2.28-2', restart: false, cves: ['CVE-2024-2962'] },
+          { host_id: 2, host_name: 'web-2', host_ip: '1.1.1.2', id: 'RHSA-1', kind: 'RHSA', severity: 'Critical', package: 'glibc', installed: '2.28-1', fixed: '2.28-2', restart: false },
+          { host_id: 1, host_name: 'web-1', host_ip: '1.1.1.1', id: 'RLSA-2', kind: 'RLSA', severity: 'Low', package: 'openssl', installed: '3.0.6', fixed: '3.0.7', restart: false, cves: ['CVE-2024-1111'] }
+        ], summary: { advisories: 4, hosts_total: 2, hosts_ok: 2, scanned_at: '2026-10-14 20:00:00' } } })
+      }
+      return Promise.resolve({ code: 0, data: { list: [], total: 0 } })
+    },
+    post: () => Promise.resolve({ code: 0 })
+  }
+  const c = Object.assign({}, comp.methods, comp.data(), {
+    $message: { warning: () => {}, error: () => {} }, $refs: {}, $nextTick: (f) => { if (f) f() }
+  })
+  c.key = 'scan-1'
+  comp.methods.applyProgress.call(c, { phase: 'done', total: 1, done: 1, failed: 0, hosts: [] })
+  await new Promise(r => setTimeout(r, 0))
+  check(gets.some(u => u.indexOf('/linuxpatch/plan') >= 0) && c.plan && c.plan.rows.length === 4 && c.sum.advisories === 4,
+    '漏洞修复：扫描完成要自动拉计划表并落位')
+
+  // 按公告聚合：同一公告跨主机/跨包去重计数（悬浮明细），严重级降序，任一包需重启整条标记
+  const ag = comp.computed.aggregatedRows.call(c)
+  check(ag.length === 2 && ag[0].id === 'RHSA-1' && ag[0].severity === 'Critical' && ag[0].hosts.length === 2 &&
+    ag[0].packages.length === 2 && ag[0].restart === true && ag[1].id === 'RLSA-2' && ag[1].hosts.length === 1 && ag[1].packages.length === 1,
+    '漏洞修复：计划要按公告聚合（一公告一行、主机/包去重计数、严重级降序、任一包重启即标记）')
+  check(ag[0].cves.join(',') === 'CVE-2024-2961,CVE-2024-2962' && ag[1].cves.length === 1 && ag[1].cves[0] === 'CVE-2024-1111',
+    '漏洞修复：CVE 编号要跨行去重合并且排序（同公告多包多行只留一份）')
+  // 修复影响标注（用户口径「例如更新 docker 会导致 docker 重启，需要标注一下」）：跨行去重合并
+  check(ag[0].impacts.length === 1 && ag[0].impacts[0] === '会重启 Docker 守护进程，运行中的容器可能短暂中断' &&
+    ag[1].impacts.length === 0,
+    '漏洞修复：修复影响要聚合去重（有影响的条目才带标签）')
+  c.aggregatedRows = ag
+  check(comp.computed.restartCount.call(c) === 1, '漏洞修复：聚合后「建议重启」按公告计数')
+
+  // 筛选在聚合行上生效：严重级 / 主机（公告涉及该主机才算命中）/ 关键字（公告号·包名·主机名）
+  const f = Object.assign({}, comp.methods, comp.data(), { plan: c.plan })
+  f.aggregatedRows = comp.computed.aggregatedRows.call(f)
+  f.sevFilter = 'Low'
+  check(comp.computed.filteredRows.call(f).length === 1 && comp.computed.filteredRows.call(f)[0].id === 'RLSA-2',
+    '漏洞修复：严重级筛选生效（聚合行）')
+  f.sevFilter = ''
+  f.hostFilter = 2
+  check(comp.computed.filteredRows.call(f).length === 1 && comp.computed.filteredRows.call(f)[0].id === 'RHSA-1',
+    '漏洞修复：主机筛选按「公告是否涉及该主机」（聚合行）')
+  f.hostFilter = ''
+  f.rowKw = 'glibc'
+  check(comp.computed.filteredRows.call(f).length === 1 && comp.computed.filteredRows.call(f)[0].id === 'RHSA-1',
+    '漏洞修复：关键字筛选命中包名（聚合行）')
+  f.rowKw = 'web-2'
+  check(comp.computed.filteredRows.call(f).length === 1 && comp.computed.filteredRows.call(f)[0].id === 'RHSA-1',
+    '漏洞修复：关键字筛选命中主机名（聚合行）')
+  f.rowKw = 'CVE-2024-2961'
+  check(comp.computed.filteredRows.call(f).length === 1 && comp.computed.filteredRows.call(f)[0].id === 'RHSA-1',
+    '漏洞修复：关键字筛选命中 CVE 编号（聚合行）')
+  // 重启属性过滤：生产机不能重启时只看「不需重启」的公告，复制全部修复命令同样只带过滤后的
+  f.rowKw = ''
+  f.restartFilter = 'no'
+  check(comp.computed.filteredRows.call(f).length === 1 && comp.computed.filteredRows.call(f)[0].id === 'RLSA-2',
+    '漏洞修复：重启过滤「不需重启」只留无需重启的公告（生产机不能重启时用）')
+  f.restartFilter = 'yes'
+  check(comp.computed.filteredRows.call(f).length === 1 && comp.computed.filteredRows.call(f)[0].id === 'RHSA-1',
+    '漏洞修复：重启过滤「建议重启」只留需重启的公告')
+  f.restartFilter = ''
+  check(comp.computed.filteredRows.call(f).length === 2, '漏洞修复：清掉重启过滤恢复全量')
+
+  // 生成修复计划：带勾选主机启动扫描 + 抽屉直接打开；扫描中再点只重开抽屉
+  const posts = []
+  sandbox.api.post = (url, body) => { posts.push({ url: url, body: body }); return Promise.resolve({ code: 0, data: { key: 'scan-9', total: 2 } }) }
+  const s = Object.assign({}, comp.methods, comp.data(), {
+    selected: [{ id: 7 }, { id: 8 }], $message: { warning: () => {}, error: () => {} }
+  })
+  await comp.methods.startScan.call(s)
+  check(posts.length === 1 && posts[0].url.indexOf('/linuxpatch/scan') >= 0 && posts[0].body.host_ids.length === 2,
+    '漏洞修复：生成修复计划要带勾选的主机列表')
+  check(s.drawerOpen === true && s.key === 'scan-9' && s.scanning === false,
+    '漏洞修复：点生成后抽屉直接打开并进入轮询')
+  s.task = { phase: 'running', total: 2, done: 0, hosts: [] }
+  s.drawerOpen = false
+  await comp.methods.startScan.call(s)
+  check(posts.length === 1 && s.drawerOpen === true, '漏洞修复：扫描中再点按钮只重开抽屉、不重复起任务')
+
+  // 行内逐条执行（用户口径「不要执行修复（头部批量）、复制修复改成修复、去掉复制检测，最后一列就是操作列」）：
+  // 非需重启公告直接执行不弹框；需重启公告弹确认框（拦截决策 + 显式勾选）；范围收窄到该行公告
+  const oe = Object.assign({}, comp.methods, comp.data(), { plan: c.plan })
+  oe.aggregatedRows = comp.computed.aggregatedRows.call(oe)
+  oe.filteredRows = comp.computed.filteredRows.call(oe)
+  let execStarts = 0
+  oe.startExec = () => { execStarts++; return Promise.resolve() }
+  comp.methods.openExec.call(oe, oe.aggregatedRows[1]) // RLSA-2：不需重启
+  check(oe.execDlg === false && execStarts === 1 && !!oe.execRow && oe.execRow.id === 'RLSA-2',
+    '行内修复：不需重启的公告直接执行（不弹确认框，用户口径「非需要重启不需要出现这个弹框」）')
+  comp.methods.openExec.call(oe, oe.aggregatedRows[0]) // RHSA-1：需重启
+  check(oe.execDlg === true && execStarts === 1 && oe.execAck === false,
+    '行内修复：需重启的公告才弹确认框（拦截说明 + 显式勾选）')
+
+  // 执行范围收窄（execRow 直设做纯计算断言：单条范围、需重启默认拦截、放开后纳入）
+  const or = Object.assign({}, comp.methods, comp.data(), { plan: c.plan })
+  or.aggregatedRows = comp.computed.aggregatedRows.call(or)
+  or.filteredRows = comp.computed.filteredRows.call(or)
+  or.execRow = or.aggregatedRows[1]
+  let rp = comp.computed.execPlan.call(or)
+  check(rp.advisories === 1 && rp.hosts.length === 1 && rp.blocked === 0,
+    '行内修复：范围只含该公告涉及的主机')
+  or.execRow = or.aggregatedRows[0]
+  rp = comp.computed.execPlan.call(or)
+  check(rp.blocked === 2 && rp.advisories === 0,
+    '行内修复：需重启公告默认拦截（不静默执行）')
+  or.execIncludeRestart = true
+  rp = comp.computed.execPlan.call(or)
+  check(rp.advisories === 2 && rp.blocked === 0,
+    '行内修复：显式放开重启拦截后纳入执行范围')
+  // 修复影响随执行路径带入（修复即执行：确认框/开始提示都要看得见）
+  check(comp.computed.execImpactText.call(or).length === 1 &&
+    comp.computed.execImpactText.call(or)[0].indexOf('会重启 Docker') >= 0,
+    '行内修复：执行影响要随该行带入（点「修复」即见）')
+  or.execRow = or.aggregatedRows[1]
+  check(comp.computed.execImpactText.call(or).length === 0, '行内修复：无影响的行不带提示')
+
+  // 一键修复（用户口径「去掉人为的一个一个点击」）：只收 无需重启 且 无修复影响 的条目；
+  // 排除项计数（需重启/影响业务）供按钮与提示展示；提交不带 include_restart
+  const oc = Object.assign({}, comp.methods, comp.data(), { plan: { rows: [
+    { host_id: 1, host_name: 'h1', host_ip: '1.1.1.1', id: 'A', kind: 'APT', severity: 'Unknown', package: 'x', restart: false, impact: '会重启 Docker 守护进程，运行中的容器可能短暂中断' },
+    { host_id: 1, host_name: 'h1', host_ip: '1.1.1.1', id: 'B', kind: 'RHSA', severity: 'Important', package: 'y', restart: true },
+    { host_id: 1, host_name: 'h1', host_ip: '1.1.1.1', id: 'C', kind: 'RHSA', severity: 'Moderate', package: 'z', restart: false }
+  ] } })
+  oc.aggregatedRows = comp.computed.aggregatedRows.call(oc)
+  oc.filteredRows = comp.computed.filteredRows.call(oc)
+  const op = comp.computed.oneClickPlan.call(oc)
+  check(op.advisories === 1 && op.hosts.length === 1 && op.hosts[0].ids[0] === 'C' &&
+    op.skipRestart === 1 && op.skipImpact === 1,
+    '一键修复：范围只收 无需重启 且 无修复影响 的条目（排除项计数）')
+  const ocPosts = []
+  sandbox.api.post = (url, body) => { ocPosts.push({ url: url, body: body }); return Promise.resolve({ code: 0, data: { key: 'exec-oc', hosts: 1, advisories: 1, blocked: 0 } }) }
+  const ocObj = Object.assign({}, comp.methods, comp.data(), {
+    plan: oc.plan, key: 'k1',
+    $message: { warning: () => {}, error: () => {}, success: (m) => { ocObj._toast = m } }
+  })
+  ocObj.aggregatedRows = comp.computed.aggregatedRows.call(ocObj)
+  ocObj.filteredRows = comp.computed.filteredRows.call(ocObj)
+  ocObj.oneClickPlan = comp.computed.oneClickPlan.call(ocObj)
+  await comp.methods.oneClickExec.call(ocObj)
+  check(ocPosts.length === 1 && ocPosts[0].url.indexOf('/linuxpatch/execute') >= 0 &&
+    ocPosts[0].body.hosts.length === 1 && ocPosts[0].body.hosts[0].ids[0] === 'C' &&
+    ocPosts[0].body.include_restart === false,
+    '一键修复：提交只含干净条目（需重启/影响业务不提交）')
+  check(ocObj._execLabel === '一键修复' && (ocObj._toast || '').indexOf('跳过') >= 0 && ocObj.drawerOpen === true,
+    '一键修复：提示要说清范围与跳过项，并开抽屉看实时进度')
+
+  // 完成提示要带对应信息（公告号/已验证/未生效/待重启），不是通用值
+  const dt = Object.assign({}, comp.methods, comp.data(), { _execLabel: 'RLSA-2026:7384' })
+  const dtText = comp.methods.execDoneText.call(dt, { failed: 0, hosts: [
+    { verified: 1, reboot_required: true },
+    { verified: 2, still_pending: 1 }
+  ] })
+  check(dtText.indexOf('RLSA-2026:7384') >= 0 && dtText.indexOf('已验证 3') >= 0 &&
+    dtText.indexOf('未生效 1') >= 0 && dtText.indexOf('1 台待重启') >= 0,
+    '修复完成提示要带对应信息（公告号/已验证/未生效/待重启），而非通用值')
+  const cf = Object.assign({}, comp.methods, comp.data(), {
+    plan: c.plan,
+    $message: { warning: () => {}, success: () => {} }
+  })
+  cf.aggregatedRows = comp.computed.aggregatedRows.call(cf)
+  cf.filteredRows = comp.computed.filteredRows.call(cf)
+  cf.copyCmd = (text) => { cf._copied = text; return Promise.resolve() }
+  await comp.methods.copyAllFix.call(cf)
+  check((cf._copied || '').split('\n').filter(l => l.indexOf('dnf upgrade --advisory=') === 0).length === 2 &&
+    cf._copied.indexOf('dnf upgrade --advisory=RHSA-1') >= 0 &&
+    cf._copied.indexOf('dnf upgrade --advisory=RLSA-2') >= 0 &&
+    cf._copied.indexOf('updateinfo list --security') >= 0,
+    '漏洞修复：复制全部修复命令一个公告一条（聚合行）+ 末尾整体复核')
+
+  // 复制全部：混合发行版族时各自出对应命令与复核行（Debian/Ubuntu 行走 apt，RHEL 行走 dnf）
+  const cf2 = Object.assign({}, comp.methods, comp.data(), {
+    plan: { rows: [
+      { host_id: 1, host_name: 'web-1', host_ip: '1.1.1.1', id: 'libc6', kind: 'APT', severity: 'Unknown', package: 'libc6', installed: '2.35-0ubuntu3.1', fixed: '2.35-0ubuntu3.9', restart: true },
+      { host_id: 1, host_name: 'web-1', host_ip: '1.1.1.1', id: 'RHSA-1', kind: 'RHSA', severity: 'Important', package: 'curl', installed: '1-1', fixed: '1-2', restart: false }
+    ] },
+    $message: { warning: () => {}, success: () => {} }
+  })
+  cf2.aggregatedRows = comp.computed.aggregatedRows.call(cf2)
+  cf2.filteredRows = comp.computed.filteredRows.call(cf2)
+  cf2.copyCmd = (text) => { cf2._copied = text; return Promise.resolve() }
+  await comp.methods.copyAllFix.call(cf2)
+  check(cf2._copied.indexOf('apt-get -y install --only-upgrade libc6') >= 0 &&
+    cf2._copied.indexOf('dnf upgrade --advisory=RHSA-1') >= 0 &&
+    cf2._copied.indexOf('dnf -q updateinfo list --security') >= 0 &&
+    cf2._copied.indexOf('apt list --upgradable') >= 0,
+    '漏洞修复：复制全部修复命令要按发行版族出对应命令与复核行（apt/dnf 混合）')
+
+  // 执行范围（v2）：默认拦截需重启公告（按「主机×公告」计数），放开后才纳入；范围 = 当前筛选视图
+  const ep = Object.assign({}, comp.methods, comp.data(), { plan: c.plan })
+  ep.aggregatedRows = comp.computed.aggregatedRows.call(ep)
+  ep.filteredRows = comp.computed.filteredRows.call(ep)
+  let pl = comp.computed.execPlan.call(ep)
+  check(pl.blocked === 2 && pl.advisories === 1 && pl.hosts.length === 1 && pl.hosts[0].host_id === 1 && pl.hosts[0].ids[0] === 'RLSA-2',
+    '漏洞修复：执行范围默认拦截需重启公告（RHSA-1 涉及 2 台 → blocked=2，只执行 RLSA-2）')
+  ep.execIncludeRestart = true
+  pl = comp.computed.execPlan.call(ep)
+  check(pl.blocked === 0 && pl.advisories === 3 && pl.hosts.length === 2 && pl.hosts[0].ids.length === 2,
+    '漏洞修复：显式放开重启拦截后执行范围纳入全部公告')
+
+  // 启动执行：请求带扫描 key +「主机 → 公告集合」+ include_restart 标志；成功后开轮询、清旧结果
+  const execPosts = []
+  sandbox.api.post = (url, body) => { execPosts.push({ url: url, body: body }); return Promise.resolve({ code: 0, data: { key: 'exec-9', hosts: 1, advisories: 1, blocked: 2 } }) }
+  const se = Object.assign({}, comp.methods, comp.data(), {
+    plan: c.plan, key: 'scan-1', drawerOpen: false,
+    $message: { warning: () => {}, error: () => {}, success: (m) => { se._toast = m } },
+    $notify: (opt) => { se._notify = opt }
+  })
+  se.aggregatedRows = comp.computed.aggregatedRows.call(se)
+  se.filteredRows = comp.computed.filteredRows.call(se)
+  se.execPlan = comp.computed.execPlan.call(se)
+  se.execImpactText = ['会重启 Docker 守护进程，运行中的容器可能短暂中断']
+  await comp.methods.startExec.call(se)
+  check(execPosts.length === 1 && execPosts[0].url.indexOf('/linuxpatch/execute') >= 0 &&
+    execPosts[0].body.key === 'scan-1' && execPosts[0].body.hosts.length === 1 &&
+    execPosts[0].body.hosts[0].ids[0] === 'RLSA-2' && execPosts[0].body.include_restart === false,
+    '漏洞修复：执行请求要带扫描 key + 主机公告集合（默认不含需重启）')
+  check(se.execKey === 'exec-9' && se.drawerOpen === true && se.execTask === null,
+    '漏洞修复：开始执行后要开抽屉看进度、清旧结果')
+  // 修复即执行：开始提示必须带修复影响（无复制步骤，影响只能在此处与确认框可见）
+  check((se._toast || '').indexOf('已开始执行') >= 0 && se._toast.indexOf('会重启 Docker') >= 0,
+    '漏洞修复：开始执行的提示要带修复影响（执行时看得见）')
+
+  // 执行进度落地：verifying 阶段只更新状态；done 后停轮询、拉结果明细（含验证结论/待重启）并刷新计划表；只触发一次
+  const doneGets = []
+  sandbox.api.get = (url) => {
+    doneGets.push(url)
+    if (url.indexOf('/linuxpatch/execute/result') >= 0) {
+      return Promise.resolve({ code: 0, data: { phase: 'done', hosts: [
+        { host_id: 1, name: 'web-1', ip: '1.1.1.1', history_id: '128', verified: 2, still_pending: ['RLSA-2'],
+          reboot_required: true, reboot_hint: '需重启生效', chunks: [
+          { index: 1, ids: ['RLSA-2'], ok: false, tail: 'Error: Transaction failed' }
+        ] }
+      ] } })
+    }
+    if (url.indexOf('/linuxpatch/plan') >= 0) {
+      return Promise.resolve({ code: 0, data: { rows: [], summary: {} } })
+    }
+    return Promise.resolve({ code: 0, data: { found: false } })
+  }
+  se._execDone = false
+  comp.methods.applyExecProgress.call(se, { phase: 'verifying', total: 1, done: 1, failed: 0, hosts: [] })
+  check(se.execTask.phase === 'verifying' && doneGets.length === 0,
+    '漏洞修复：verifying 阶段只更新状态，不提前拉结果')
+  comp.methods.applyExecProgress.call(se, { phase: 'done', total: 1, done: 1, failed: 0,
+    hosts: [{ verified: 2, still_pending: 1, reboot_required: true }] })
+  await new Promise(r => setTimeout(r, 0))
+  check(se.execTask.phase === 'done' && se.execResults.length === 1 &&
+    se.execResults[0].chunks[0].ok === false && se.execResults[0].history_id === '128' &&
+    se.execResults[0].verified === 2 && se.execResults[0].reboot_required === true,
+    '漏洞修复：执行完成后自动拉结果明细（含验证结论/待重启）')
+  check(se.execResultDlg === false, '漏洞修复：完成后不再自动弹结果框（改点卡片查看详情）')
+  // 完成卡片通知（用户口径「修复完成改成一个卡片通知，持续 2 秒，点击查看详情弹框」）
+  check(!!se._notify && se._notify.duration === 2000 && se._notify.type === 'warning' &&
+    se._notify.title.indexOf('点击查看详情') >= 0 &&
+    se._notify.message.indexOf('RLSA-2') >= 0 && se._notify.message.indexOf('待重启') >= 0,
+    '漏洞修复：修复完成出 2 秒卡片通知（带对应信息，警告色按验证结果）')
+  comp.methods.openExecResult.call(se)
+  check(se.execResultDlg === true, '漏洞修复：点击完成卡片打开结果详情弹框')
+  check(doneGets.some(u => u.indexOf('/linuxpatch/plan') >= 0),
+    '漏洞修复：执行完成后自动刷新计划表（已验证的从表里消失）')
+  const doneGetsBefore = doneGets.length
+  comp.methods.applyExecProgress.call(se, { phase: 'done', total: 1, done: 1, failed: 1, hosts: [] })
+  await new Promise(r => setTimeout(r, 0))
+  check(doneGets.length === doneGetsBefore, '漏洞修复：完成回调只触发一次（重复轮询不重复拉取/提示）')
+
+  // 主机行文案：验证结论与阶段文案
+  check(comp.methods.execHostText.call(comp, { status: 'done', verifying: true }) === '自动验证中…' &&
+    comp.methods.execHostText.call(comp, { status: 'done', advisories: 5, verified: 4, still_pending: 1, history_id: '130' }).indexOf('已验证 4') >= 0 &&
+    comp.methods.execHostText.call(comp, { status: 'done', advisories: 5, verified: 4, still_pending: 1 }).indexOf('未生效 1') >= 0,
+    '漏洞修复：主机行文案要带验证结论（已验证/未生效/自动验证中）')
+
+  // 扫描概览面板收放（用户口径「扫描概览不需要展示」）：扫描中可见；正常完成收起；有异常主机保留可见
+  const sp = Object.assign({}, comp.methods, comp.data())
+  sp.task = { phase: 'running', hosts: [] }
+  check(comp.computed.scanPanelVisible.call(sp) === true, '扫描概览：扫描中要展示进度')
+  sp.task = { phase: 'done', hosts: [{ status: 'done' }] }
+  check(comp.computed.scanPanelVisible.call(sp) === false, '扫描概览：正常完成即收起（不占地方）')
+  sp.task = { phase: 'done', hosts: [{ status: 'done' }, { status: 'error' }] }
+  check(comp.computed.scanPanelVisible.call(sp) === true, '扫描概览：有失败主机要保留可见')
+  sp.task = { phase: 'done', hosts: [{ status: 'done', meta_missing: true }] }
+  check(comp.computed.scanPanelVisible.call(sp) === true, '扫描概览：元数据缺失要保留可见')
+}
+
+// 审计页「修复记录」行为：请求带分页/筛选；列表与总数落位；加载更多是追加；切页签即拉取
+async function auditPatchFlow(comp) {
+  if (!comp) return
+  const gets = []
+  sandbox.api = {
+    get: (url, opts) => {
+      gets.push({ url: url, params: (opts && opts.params) || {} })
+      if (url.indexOf('/linuxpatch/exec/logs') >= 0) {
+        return Promise.resolve({ code: 0, data: { list: [
+          { id: 2, host_name: 'web-2', host_ip: '1.1.1.2', advisories: 'RLSA-2,RLSA-3', advisory_count: 2,
+            cmd: 'dnf -y upgrade --advisory=RLSA-2,RLSA-3', status: 'fail', rc: 1, tail: 'Error: Transaction failed',
+            history_id: '', duration_ms: 800, started_at: '2026-10-16 14:01:00' }
+        ], total: 3, page: 1, page_size: 20 } })
+      }
+      return Promise.resolve({ code: 0, data: {} })
+    }
+  }
+  const c = Object.assign({}, comp.methods, comp.data(), {
+    $message: { warning: () => {}, error: () => {} }
+  })
+  c.pf.status = 'fail'
+  c.pf.keyword = 'web-2'
+  await comp.methods.loadPatch.call(c, 1)
+  check(gets.length === 1 && gets[0].url.indexOf('/linuxpatch/exec/logs') >= 0 &&
+    gets[0].params.status === 'fail' && gets[0].params.keyword === 'web-2' && gets[0].params.page === 1,
+    '修复记录：请求要带分页与状态/关键字筛选')
+  check(c.pList.length === 1 && c.pTotal === 3 && c.pPage === 1, '修复记录：列表/总数/页码要落位')
+  check(comp.methods.patchAdvisories.call(c, c.pList[0]).join(',') === 'RLSA-2,RLSA-3' &&
+    comp.methods.fmtDuration.call(c, 800) === '800ms' && comp.methods.fmtDuration.call(c, 12000) === '12.0s',
+    '修复记录：公告拆分与耗时格式化要对')
+  // 加载更多：追加而不是替换
+  gets.length = 0
+  await comp.methods.loadPatchMore.call(c)
+  check(c.pList.length === 2 && c.pPage === 2 && gets.length === 1,
+    '修复记录：加载更多要追加下一页')  // 切到「修复记录」页签即拉取（同时断开操作日志的 SSE）
+  const sw = Object.assign({}, comp.methods, comp.data(), {
+    $message: { warning: () => {}, error: () => {} }
+  })
+  comp.methods.switchTab.call(sw, 'patch')
+  await new Promise(r => setTimeout(r, 0))
+  check(sw.tab === 'patch' && sw.eventSource === null && sw.pList.length === 1,
+    '修复记录：切页签即拉取记录并断开操作日志 SSE')
+
+  // 明细弹框：先展示预览再按 id 拉全量（列表只带末 300 字符；完整输出可达几十 KB，用户口径「明细要打全」）
+  const od = Object.assign({}, comp.methods, comp.data(), {
+    $message: { warning: () => {}, error: () => {} }
+  })
+  sandbox.api = {
+    get: (url) => {
+      if (url.indexOf('/linuxpatch/exec/log/') >= 0) {
+        return Promise.resolve({ code: 0, data: { id: 2, host_name: 'web-2', status: 'ok', tail: 'FULL-OUTPUT' } })
+      }
+      return Promise.resolve({ code: 0, data: {} })
+    }
+  }
+  comp.methods.openPatchDetail.call(od, { id: 2, tail: '…preview' })
+  check(od.pDetailDlg === true && od.pDetail.tail === '…preview',
+    '修复记录：点「查看」先展示列表预览并弹框')
+  await new Promise(r => setTimeout(r, 0))
+  check(od.pDetail.tail === 'FULL-OUTPUT',
+    '修复记录：明细弹框要按 id 拉全量输出替换预览（执行明细要打全）')
+}
+
 // 索引页异步化行为：列表与总数分两个请求；总数由 /indices/total 独立落位；搜索不动总数
 async function indexTabFlow(comp) {
   if (!comp) return
@@ -2138,6 +2869,59 @@ async function importFlow(comp) {
     check(comp.methods.fileState.call(cfd2, 0) === 'done', '导入结束后每个文件都要打勾')
   }
 }
+// 20d. 确认弹窗放行后的重发必须还是「同一段」：确认期间用户改了选区/编辑器，
+//      重发的若不是他确认过的那段，等于绕过门禁执行了另一条语句。需要 mock api，故放异步链。
+async function selectExecFlow() {
+  const wb = sandbox.MySQLWorkbench
+  if (!wb || !wb.methods || typeof wb.methods.runSql !== 'function') {
+    check(false, 'MySQLWorkbench.methods.runSql 缺失')
+    return
+  }
+  const ALL = 'SELECT 1;\n\nSELECT 2;'
+  const sent = []
+  const prevApi = sandbox.api
+  const ctx = {
+    sql: ALL, schema: 'demo', conn: { id: 1 }, tab: 'ai', running: false,
+    result: { stale: 1 }, lastRunSql: 'old', error: 'old',
+    pickRunText: () => 'SELECT 2;',
+    reloadTree: () => { check(false, 'DML 结果不该刷新库表树') }
+  }
+  // runSql 的确认分支会 `this.runSql(true, text)` 递归重发：假 ctx 上必须接回去
+  ctx.runSql = (...args) => wb.methods.runSql.apply(ctx, args)
+  try {
+    // 第一次：选中段直接执行
+    sandbox.api = { post: (url, body) => { sent.push(body); return Promise.resolve({ code: 0, data: { columns: [], rows: [], sql_type: 'DQL' } }) } }
+    await wb.methods.runSql.call(ctx, false)
+    check(sent.length === 1 && sent[0].sql === 'SELECT 2;' && sent[0].confirmed === false,
+      '选中执行：发出的 sql 必须只是选中段，实际 ' + JSON.stringify(sent.map(s => s.sql)))
+
+    // 第二次：门禁要求确认，且用户在确认期间把选区改成了全文 → 重发仍必须是原选中段
+    sent.length = 0
+    sandbox.api = {
+      post: (url, body) => {
+        sent.push(body)
+        if (!body.confirmed) {
+          return Promise.resolve({ code: 0, data: { need_confirm: true, sql_type: 'DML', statement_count: 1, confirm_level: 'write', statements: [] } })
+        }
+        return Promise.resolve({ code: 0, data: { columns: [], rows: [], sql_type: 'DML' } })
+      }
+    }
+    ctx.running = false
+    ctx.confirmGate = () => {
+      ctx.pickRunText = () => ALL // 弹窗期间改选区
+      return Promise.resolve(true)
+    }
+    await wb.methods.runSql.call(ctx, false)
+    await new Promise(r => setTimeout(r, 0))
+    check(sent.length === 2, '门禁确认后应重发一次，实际请求 ' + sent.length + ' 次')
+    check(sent[1] && sent[1].confirmed === true && sent[1].sql === 'SELECT 2;',
+      '确认放行后重发的必须是第一次那一段（不能被弹窗期间的新选区换掉），实际 '
+      + JSON.stringify(sent[1] && sent[1].sql))
+  } finally {
+    sandbox.api = prevApi
+  }
+}
+
 Promise.resolve()
   .then(() => followupFlow(sandbox.MetricsAIGen, '监控生成面板',
     { connId: 1, question: '看看各容器内存' },
@@ -2148,9 +2932,12 @@ Promise.resolve()
   .then(() => grokFlow(sandbox.EsGrokTab))
   .then(() => logstashFlow(sandbox.EsGrokLogstash))
   .then(() => explainFlow(sandbox.MetricsAIExplain))
+  .then(() => linuxpatchFlow(sandbox.LinuxPatchPage))
+  .then(() => auditPatchFlow(sandbox.AuditPage))
   .then(() => indexTabFlow(sandbox.EsIndexTab))
   .then(() => discoverSortFlow(sandbox.EsDiscover))
   .then(() => importFlow(sandbox.EsImportTab))
+  .then(() => selectExecFlow())
   .then(() => { restoreStream(); report() })
   .catch(e => { restoreStream(); errs.push('AI 面板行为断言执行异常: ' + e.message); report() })
 

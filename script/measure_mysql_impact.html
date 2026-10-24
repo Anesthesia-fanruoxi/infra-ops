@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>measure · MySQL 执行影响分析弹窗</title>
+  <link rel="stylesheet" href="../template/static/vendor/element-plus.css">
+  <link rel="stylesheet" href="../template/static/style.css">
+  <style>
+    body { margin: 0; background: #F5F7FA; }
+    /* 本机 Edge 的 --dump-dom 不产出 stdout（GUI 子系统程序），断言只能靠截图读：
+       固定在顶层、放大到 15px，避免被弹窗遮罩盖住。 */
+    #out {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 99999;
+      margin: 0; padding: 10px 14px; background: #111827; color: #A7F3D0;
+      font: 13px/1.5 Consolas, Menlo, monospace; white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <pre id="out">pending</pre>
+
+  <script src="../template/static/vendor/vue.global.prod.js"></script>
+  <script src="../template/static/vendor/element-plus.min.js"></script>
+  <script src="../template/static/vendor/element-plus-zh-cn.min.js"></script>
+  <script src="../template/static/pages/mysql_impact.js"></script>
+
+  <script>
+// 场景数据就是后端 need_confirm 响应的原样结构（impact.go / impact_facts.go 的 JSON）。
+// 覆盖：建空表（应只占一两行）、大表加字段（INSTANT 秒级但要提示大表）、
+// 5.7 大表改字段（明确锁写）、删表、无 WHERE 更新、多语句（取最高级）。
+const STAT_BIG = {
+  rows: 3200000, rows_exact: false, rows_known: true, data_mb: 2457.6,
+  engine: 'InnoDB', table_exists: true
+}
+
+const SCENARIOS = {
+  create: {
+    mode: 'write', sql_type: 'DDL', statement_count: 1, confirm_level: 'ddl',
+    impact: {
+      severity: 'info', headline: '新建表，不读写任何已有数据',
+      statements: [{
+        index: 1, kind: 'CREATE', type: 'DDL', action: 'create_table', action_text: '新建表',
+        table: 'api_key_log', schema: 'cmdb', severity: 'info',
+        summary: '新建表，不读写任何已有数据，执行耗时与数据量无关',
+        notes: ['对现网其它表没有任何影响'],
+        suggestion: '', rows: 0, rows_exact: false, rows_known: false,
+        data_mb: 0, engine: '', table_exists: false
+      }]
+    }
+  },
+  alter8: {
+    mode: 'write', sql_type: 'DDL', statement_count: 1, confirm_level: 'ddl',
+    impact: {
+      severity: 'notice', headline: '新增字段：表 api_key 约 320.0 万行',
+      statements: [{
+        index: 1, kind: 'ALTER', type: 'DDL', action: 'add_column', action_text: '新增字段',
+        table: 'api_key', schema: 'cmdb', severity: 'notice',
+        summary: '新增字段：表 `api_key` 约 320.0 万行，当前服务端支持 INSTANT 算法，本次只改元数据（秒级）；但这张表已是大表，后续改字段定义 / 加索引会很慢',
+        notes: ['大表上的非 INSTANT 变更会锁写，建议以后统一走在线变更工具',
+          '不满足 INSTANT 条件时会自动退化为重建整表：指定 ALGORITHM=COPY、或列位置 / 默认值表达式受限'],
+        suggestion: '', rows: STAT_BIG.rows, rows_exact: false, rows_known: true,
+        data_mb: STAT_BIG.data_mb, engine: 'InnoDB', table_exists: true
+      }]
+    }
+  },
+  alter57: {
+    mode: 'write', sql_type: 'DDL', statement_count: 1, confirm_level: 'ddl',
+    impact: {
+      severity: 'danger', headline: '修改字段定义（类型 / 长度 / 字符集）：表 api_key 约 320.0 万行，需要重建整表',
+      statements: [{
+        index: 1, kind: 'ALTER', type: 'DDL', action: 'modify_column', action_text: '修改字段定义',
+        table: 'user_api_keys', schema: 'cmdb', severity: 'danger',
+        summary: '修改字段定义（类型 / 长度 / 字符集）：表 `user_api_keys` 约 320.0 万行，需要重建整表，执行期间该表不可写',
+        notes: [
+          '重建 = 建临时表 + 逐行拷贝 + 原子改名：数据量越大耗时越长，拷贝期间写入被阻塞（表锁 / 元数据锁）',
+          '需要额外磁盘空间存放临时表（约等于表数据大小），空间不足会直接失败',
+          '主从架构下，从库要重放完这条 DDL 才继续追日志，会造成秒级到分钟级延迟',
+          '一旦开始，取消也要等回滚；中途强制结束可能残留临时表'
+        ],
+        suggestion: '改用 gh-ost / pt-online-schema-change 做在线变更；或安排在低峰期，并先在影子表上试跑计时',
+        rows: 3200000, rows_exact: false, rows_known: true,
+        data_mb: 2457.6, engine: 'InnoDB', table_exists: true
+      }]
+    }
+  },
+  drop: {
+    mode: 'read', sql_type: 'DDL', statement_count: 1, confirm_level: 'readonly',
+    impact: {
+      severity: 'danger', headline: 'DROP TABLE 会删除表结构与全部数据',
+      statements: [{
+        index: 1, kind: 'DROP', type: 'DDL', action: 'drop_table', action_text: '删除表',
+        table: 'order_archive_2023', schema: 'cmdb', severity: 'danger',
+        summary: 'DROP TABLE 会删除表结构与全部数据，执行后无法回滚',
+        notes: ['当前表约 1280.0 万行、数据 12.4 GB', '同库中引用它的视图 / 触发器会失效'],
+        suggestion: '不确定时先 RENAME TABLE 成 xxx_bak_日期，观察一段时间再删',
+        rows: 12800000, rows_exact: false, rows_known: true,
+        data_mb: 12697.6, engine: 'InnoDB', table_exists: true
+      }]
+    }
+  },
+  update: {
+    mode: 'write', sql_type: 'DML', statement_count: 1, confirm_level: 'write',
+    impact: {
+      severity: 'danger', headline: 'UPDATE 没有 WHERE 条件，会作用于表里的每一行',
+      statements: [{
+        index: 1, kind: 'UPDATE', type: 'DML', action: 'update', action_text: '更新数据',
+        table: 'orders', schema: 'shop', severity: 'danger',
+        summary: 'UPDATE 没有 WHERE 条件，会作用于表里的每一行',
+        notes: ['当前表约 86.4 万行，意味着更新全部这些行',
+          '自动提交模式下执行即生效；即使开了事务，大事务回滚也要等同样长的时间'],
+        suggestion: '先补 WHERE 缩小范围；确实要全表操作时改成分批（LIMIT + 循环提交）',
+        rows: 864000, rows_exact: true, rows_known: true,
+        data_mb: 512, engine: 'InnoDB', table_exists: true
+      }]
+    }
+  },
+  multi: {
+    mode: 'write', sql_type: 'DDL', statement_count: 3, confirm_level: 'ddl',
+    impact: {
+      severity: 'warning', headline: '新增索引：表 big_log 约 210.0 万行',
+      fact_note: '读取表规模超时（不影响执行，仅少了数据量判断）',
+      statements: [
+        {
+          index: 1, kind: 'CREATE', type: 'DDL', action: 'create_table', action_text: '新建表',
+          table: 'big_log_bak', schema: 'ops', severity: 'info',
+          summary: '新建表，不读写任何已有数据，执行耗时与数据量无关',
+          notes: ['对现网其它表没有任何影响'], suggestion: '', rows: 0,
+          rows_exact: false, rows_known: false, data_mb: 0, engine: '', table_exists: false
+        },
+        {
+          index: 2, kind: 'ALTER', type: 'DDL', action: 'add_index', action_text: '新增索引',
+          table: 'big_log', schema: 'ops', severity: 'warning',
+          summary: '新建索引：表 `big_log` 约 210.0 万行，需要扫描全表构建索引，IO 压力大、耗时较长',
+          notes: ['InnoDB 默认走 ONLINE 模式（ALGORITHM=INPLACE），允许并发读写，但会持续占用 IO 与 CPU',
+            '索引类型不支持 ONLINE 时会退化为 COPY 模式，期间表不可写'],
+          suggestion: '低峰期执行，并确认没有功能重复的索引',
+          rows: 2100000, rows_exact: false, rows_known: true,
+          data_mb: 1600, engine: 'InnoDB', table_exists: true
+        },
+        {
+          index: 3, kind: 'ALTER', type: 'DDL', action: 'add_index', action_text: '新增索引',
+          table: 'big_log', schema: 'ops', severity: 'warning',
+          summary: '新建索引：表 `big_log` 约 210.0 万行，需要扫描全表构建索引，IO 压力大、耗时较长',
+          notes: [], suggestion: '', rows: 2100000, rows_exact: false, rows_known: true,
+          data_mb: 1600, engine: 'InnoDB', table_exists: true
+        }
+      ]
+    }
+  }
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+// Element Plus 的 UMD 只挂 window.ElementPlus，命令式组件从它上面取（app.js 里也是这么解构的）
+const ElMessageBox = ElementPlus.ElMessageBox
+
+async function measure(name) {
+  const d = SCENARIOS[name]
+  const view = window.MySQLImpact.build(d)
+  if (!view) return name + ' :: build 返回 null（影响分析未渲染）FAIL'
+  ElMessageBox.confirm(view.html, view.title, {
+    type: view.type,
+    dangerouslyUseHTMLString: true,
+    customClass: 'mysql-imp-box',
+    confirmButtonText: '执行',
+    cancelButtonText: '取消',
+    closeOnClickModal: false
+  }).catch(() => {})
+  await sleep(500)
+
+  const boxes = Array.from(document.querySelectorAll('.el-message-box'))
+  const box = boxes[boxes.length - 1]
+  if (!box) return name + ' :: 没找到弹窗 FAIL'
+
+  const rect = box.getBoundingClientRect()
+  const content = box.querySelector('.el-message-box__content')
+  const wrap = box.querySelector('.mysql-imp')
+  const btns = box.querySelector('.el-message-box__btns')
+  const brect = btns ? btns.getBoundingClientRect() : null
+  const cs = wrap ? getComputedStyle(wrap) : null
+  const ccs = content ? getComputedStyle(content) : null
+
+  // 1) 横向：内容不得溢出弹窗（长表名 / 长建议是最容易撑破的地方）
+  const overX = wrap ? wrap.scrollWidth - wrap.clientWidth : -1
+  // 2) 纵向：矮视口下正文必须可滚，页脚按钮必须仍在视口内
+  const contentScrollable = ccs && (ccs.overflowY === 'auto' || ccs.overflowY === 'scroll')
+  const contentOverflow = content ? content.scrollHeight - content.clientHeight : 0
+  const btnBottom = brect ? Math.round(brect.bottom) : -1
+  const vh = window.innerHeight
+
+  const fails = []
+  if (rect.width < 500 || rect.width > 580) fails.push('宽度 ' + Math.round(rect.width) + 'px（期望 560）')
+  if (overX > 1) fails.push('内容横向溢出 ' + overX + 'px')
+  if (btnBottom > vh + 1) fails.push('按钮超出视口 bottom=' + btnBottom + ' vh=' + vh)
+  if (contentOverflow > 1 && !contentScrollable) fails.push('内容溢出 ' + contentOverflow + 'px 且不可滚')
+  if (!wrap) fails.push('没有渲染 .mysql-imp')
+
+  const notes = wrap ? wrap.querySelectorAll('.mysql-imp-notes li').length : -1
+  const line = name.padEnd(7) + (fails.length ? 'FAIL' : 'PASS').padEnd(5) +
+    ' w=' + Math.round(rect.width) + ' h=' + Math.round(rect.height) +
+    ' overX=' + overX + ' notes=' + notes +
+    ' oflow=' + contentOverflow + (contentScrollable ? '(scroll)' : '') +
+    ' btn=' + btnBottom + '/' + vh +
+    ' sev=' + d.impact.severity + ' title=' + view.title
+
+  ElMessageBox.close()
+  await sleep(350)
+  return fails.length ? line + '\n     ! ' + fails.join('；') : line
+}
+
+async function openForShot(name) {
+  const d = SCENARIOS[name] || SCENARIOS.alter57
+  const view = window.MySQLImpact.build(d)
+  ElMessageBox.confirm(view.html, view.title, {
+    type: view.type,
+    dangerouslyUseHTMLString: true,
+    customClass: 'mysql-imp-box',
+    confirmButtonText: '执行',
+    cancelButtonText: '取消',
+    closeOnClickModal: false
+  }).catch(() => {})
+  // 等入场过渡结束再截图：--virtual-time-budget 下 500ms 偶尔不够，弹窗还没上屏就拍了
+  await sleep(1200)
+}
+
+async function main() {
+  const lines = []
+  for (const name of Object.keys(SCENARIOS)) {
+    const out = await measure(name)
+    if (out) lines.push(out)
+  }
+  // 量完留一个弹窗在画面上，截图才能复核版式（?viz=drop 可换场景）
+  const viz = new URLSearchParams(location.search).get('viz') || 'alter57'
+  await openForShot(viz)
+
+  const el = document.getElementById('out')
+  const all = lines.join('\n')
+  el.textContent = 'viewport=' + window.innerWidth + 'x' + window.innerHeight + '  viz=' + viz + '\n' + all +
+    '\n' + (all.indexOf('FAIL') >= 0 ? '结果：有失败项' : '结果：全部通过')
+}
+
+main().catch(e => { document.getElementById('out').textContent = '异常：' + (e && e.message || e) })
+  </script>
+</body>
+</html>

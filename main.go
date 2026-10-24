@@ -292,6 +292,15 @@ func runRetentionLoop(settingsRepo *setting.SettingsRepo) {
 		if sqlN > 0 {
 			log.Printf("[retention] 已清理 %d 天前的 SQL 执行记录 %d 条", days, sqlN)
 		}
+		// 漏洞修复的远程执行记录与上面同一保留期
+		lpN, err := repo.NewPatchExecLogRepo().PurgeBefore(days)
+		if err != nil {
+			log.Printf("[retention] 清理修复执行记录失败: %v", err)
+			return
+		}
+		if lpN > 0 {
+			log.Printf("[retention] 已清理 %d 天前的修复执行记录 %d 条", days, lpN)
+		}
 	}
 
 	run()

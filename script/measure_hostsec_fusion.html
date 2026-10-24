@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>measure · 集群融合分析</title>
+  <link rel="stylesheet" href="../template/static/vendor/element-plus.css">
+  <link rel="stylesheet" href="../template/static/style.css">
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { background: #F4F6FA; }
+    #app { height: 100%; display: flex; flex-direction: column; }
+    #app > .content { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 16px 20px; box-sizing: border-box; }
+    #app > .content > .page-fade { flex: 1; min-height: 0; }
+    #out {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 999999;
+      margin: 0; padding: 8px 12px; background: #111827; color: #A7F3D0;
+      font: 12.5px/1.5 Consolas, Menlo, monospace; white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <pre id="out">pending</pre>
+
+  <script src="../template/static/vendor/vue.global.prod.js"></script>
+  <script src="../template/static/vendor/element-plus.min.js"></script>
+  <script src="../template/static/vendor/element-plus-icons-vue.min.js"></script>
+  <script src="../template/static/vendor/element-plus-zh-cn.min.js"></script>
+  <script src="../template/static/markdown.js"></script>
+  <script src="../template/static/pages/hostsec.js"></script>
+
+  <script>
+window.onerror = function (msg, src, line, col) {
+  const o = document.getElementById('out')
+  if (o) o.textContent = 'JS ERROR: ' + msg + ' @' + line + ':' + col
+  return false
+}
+
+const MODE = new URLSearchParams(location.search).get('mode') || 'fusion'
+
+const HOSTS = [
+  { id: 1, name: 'web-01', ip: '10.0.0.1', tag: 'web', status: 'online', info_json: '{"os":"Rocky 9.4"}' },
+  { id: 2, name: 'web-02', ip: '10.0.0.2', tag: 'web', status: 'online', info_json: '{"os":"Rocky 9.4"}' },
+  { id: 3, name: 'web-03', ip: '10.0.0.3', tag: 'web', status: 'online', info_json: '{"os":"Alibaba Cloud Linux 3"}' },
+  { id: 4, name: 'db-01', ip: '10.0.0.4', tag: 'db', status: 'online', info_json: '{}' },
+  { id: 5, name: 'tmp-01', ip: '10.0.0.5', tag: '', status: 'online', info_json: '{}' }
+]
+
+const REPORT = `## 集群总体结论
+
+三台 Web 机整体水平接近，但 **web-03 明显偏离基线**：它没有配置审计、还多出一条
+免密提权授权，其余两台都没有。
+
+## 偏离基线的机器（重点）
+
+- **web-03**：\`sudoers\` 里有 2 条 NOPASSWD 授权（1/3 台），且该机 \`/tmp\` 下有可执行文件。
+  同批次部署的另外两台都没有，属于配置漂移或有人手工改过。
+
+## 系统性缺陷（多台共有）
+
+| 问题 | 影响面 |
+|---|---|
+| auditd 未设自启 | 3/3 台 |
+| SSH 允许口令登录 | 2/3 台 |
+
+## 横向对比线索
+
+- 三台都监听 22 端口，属正常；
+- web-03 额外监听 8080，无对应 unit，需确认来源。
+
+## 集群级整改优先级
+
+1. 先查 web-03 的 8080 进程与 sudoers 变更（单机风险最高）
+2. 再统一给三台开 auditd 自启（影响面最大）
+3. 关闭口令登录（2/3 台）
+
+\`\`\`bash
+systemctl enable --now auditd
+\`\`\``
+
+window.__INFRA_SSE__ = {
+  post(url, body, h) {
+    let i = 0
+    const step = () => {
+      if (i >= REPORT.length) { if (h.onEnd) h.onEnd(); return }
+      h.onEvent('delta', JSON.stringify({ text: REPORT.slice(i, i + 40) }))
+      i += 40
+      setTimeout(step, 10)
+    }
+    setTimeout(step, 20)
+  }
+}
+
+const HIST = [
+  { id: 7, host_ids: '[1,2,3]', host_names: 'web-01、web-02、web-03', host_count: 3, created_at: '2026-10-23 16:30:12' },
+  { id: 6, host_ids: '[1,2]', host_names: 'web-01、web-02', host_count: 2, created_at: '2026-10-23 15:02:44' }
+]
+window.api = {
+  get(url) {
+    if (url === '/hosts') return Promise.resolve({ code: 0, data: { list: HOSTS, total: HOSTS.length } })
+    if (url === '/hostsec/fusions') return Promise.resolve({ code: 0, data: { list: HIST } })
+    if (/^\/hostsec\/fusions\/\d+$/.test(url)) {
+      return Promise.resolve({ code: 0, data: { id: 7, host_names: 'web-01、web-02、web-03', content: REPORT } })
+    }
+    return Promise.resolve({ code: 0, data: { list: [], total: 0 } })
+  },
+  post() { return Promise.resolve({ code: 0, data: {} }) },
+  delete() { return Promise.resolve({ code: 0, data: {} }) }
+}
+
+const app = Vue.createApp({
+  template: '<div class="content"><div class="page-fade"><hostsec-page ref="page" /></div></div>',
+  components: { 'hostsec-page': window.HostsecPage },
+  mounted() {
+    setTimeout(() => {
+      const p = this.$refs.page
+      if (!p) return
+      window.__page = p
+      p.selected = HOSTS.slice(0, 3)
+      if (MODE === 'hist') {
+        setTimeout(() => p.openFusionHistory(), 120)
+      } else if (MODE === 'reopen') {
+        // 回归：关掉弹框后再点一次，必须能重新打开（旧实现里 loading 不复位，按钮永久禁用）
+        setTimeout(() => {
+          p.openFusion()
+          setTimeout(() => {
+            p.fusionOpen = false
+            p.closeFusion()
+            setTimeout(() => p.openFusion(), 150)
+          }, 200)
+        }, 120)
+      } else {
+        setTimeout(() => p.openFusion(), 120)
+      }
+    }, 400)
+  }
+})
+app.use(ElementPlus)
+app.mount('#app')
+
+const num = (el, p) => el ? Math.round(el.getBoundingClientRect()[p]) : -1
+setTimeout(() => {
+  const p = window.__page
+  const dlg = document.querySelector('.hs-ai-dialog')
+  const body = document.querySelector('.hs-ai-body')
+  const status = document.querySelector('.hs-ai-status')
+  const fails = []
+
+  if (MODE === 'hist') {
+    const items = document.querySelectorAll('.hs-fuse-item')
+    if (!document.querySelector('.hs-fuse-dialog')) fails.push('历史弹框没渲染')
+    if (items.length !== 2) fails.push('历史条数 ' + items.length + '（期望 2）')
+    const t = document.querySelector('.hs-fuse-dialog') ? document.querySelector('.hs-fuse-dialog').textContent : ''
+    if (t.indexOf('web-01、web-02、web-03') < 0) fails.push('历史项没显示主机名')
+    if (t.indexOf('#7') < 0) fails.push('历史项没显示编号')
+    if (!document.querySelector('.hs-fuse-ops')) fails.push('缺查看/删除按钮')
+    document.getElementById('out').textContent =
+      'mode=hist  items=' + items.length + '\n' +
+      (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：历史记录列表符合预期')
+    return
+  }
+  if (MODE === 'reopen') {
+    if (!p) { fails.push('页面没挂载') }
+    else {
+      if (!p.fusionOpen) fails.push('关闭后重新打开失败：弹框没开')
+      // 断言「正文重新拿到了」而不是 loading：mock 请求 ~270ms 就结束，
+      // 等断言执行时 loading 早已归空（第一版断言写错过，误报 FAIL）
+      if (!p.fusionText || p.fusionText.length < 20) fails.push('重新打开后正文为空（没有重新发起请求）')
+      if (p.fusionSSE) fails.push('重新打开后 SSE 句柄没重置')
+    }
+    document.getElementById('out').textContent =
+      'mode=reopen  open=' + (p && p.fusionOpen) + '  loading=' + JSON.stringify(p && p.fusionLoading) +
+      '\n' + (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：关闭后可重新打开')
+    return
+  }
+
+  if (!dlg) fails.push('融合弹框没渲染')
+  if (!p) fails.push('页面没挂载')
+  else {
+    if (!/集群融合分析/.test(dlg ? dlg.textContent : '')) fails.push('标题不是集群融合分析')
+    if (!/3 台/.test(dlg ? dlg.textContent : '')) fails.push('标题没显示主机台数')
+    if (!body) fails.push('正文容器没渲染')
+    else {
+      if (!body.querySelector('h2')) fails.push('Markdown 标题没渲染')
+      if (!body.querySelector('table')) fails.push('Markdown 表格没渲染')
+      if (body.textContent.indexOf('web-03') < 0) fails.push('正文没有 web-03 内容')
+      if (num(body, 'height') < 300) fails.push('正文高度 ' + num(body, 'height'))
+    }
+    if (!status || status.textContent.indexOf('分析完毕') < 0) fails.push('缺少「分析完毕」状态')
+  }
+
+  document.getElementById('out').textContent =
+    'viewport=' + window.innerWidth + 'x' + window.innerHeight +
+    '  dialog=' + num(dlg, 'width') + 'x' + num(dlg, 'height') +
+    '  body=' + num(body, 'height') + 'px\n' +
+    (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：融合分析弹框符合预期')
+}, 2200)
+  </script>
+</body>
+</html>

@@ -2,6 +2,21 @@ package middleware
 
 import "testing"
 
+func TestResolveAction(t *testing.T) {
+	cases := []struct{ path, method, want string }{
+		{"/api/credentials", "POST", "POST /credentials"},
+		{"/api/docs/drafts", "POST", ""}, // 草稿自动保存不进审计，避免按输入节奏刷屏
+		{"/api/docs/drafts", "DELETE", ""},
+		{"/api/docs/drafts/1", "DELETE", "DELETE /docs/drafts/1"}, // 只豁免草稿集合本身
+		{"/static/app.js", "POST", ""},
+	}
+	for _, c := range cases {
+		if got := resolveAction(c.path, c.method); got != c.want {
+			t.Errorf("%s %s -> %q，期望 %q", c.method, c.path, got, c.want)
+		}
+	}
+}
+
 func TestParseResult(t *testing.T) {
 	cases := []struct {
 		name    string

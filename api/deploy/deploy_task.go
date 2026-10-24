@@ -22,7 +22,9 @@ import (
 
 const (
 	execTimeout = 600 * time.Second // 单台执行超时（安装类脚本耗时较长）
-	outputLimit = 64 << 10          // 单台输出上限 64KB
+	// 单台输出上限 1MB：漏洞扫描的输出量最大（公告列表近 60KB + CVE 引用映射，
+	// 大量公告的主机还会更高）——原 64KB 会静默截断（截断处现追加提示，见 limitedBuffer）。
+	outputLimit = 1 << 20
 )
 
 // deployHandler 部署执行与任务查询。

@@ -22,7 +22,11 @@ import (
 	settingsapi "infra-ops/api/settings"
 	"infra-ops/api/sse"
 	"infra-ops/api/stack"
+	containerscanapi "infra-ops/api/tool/containerscan"
+	docsapi "infra-ops/api/tool/docs"
 	esapi "infra-ops/api/tool/es"
+	hostsecapi "infra-ops/api/tool/hostsec"
+	linuxpatchapi "infra-ops/api/tool/linuxpatch"
 	metricsapi "infra-ops/api/tool/metrics"
 	mysqlapi "infra-ops/api/tool/mysql"
 	redisapi "infra-ops/api/tool/redis"
@@ -95,6 +99,7 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 	cred := protected.Group("/credentials")
 	{
 		cred.GET("", credHandler.List)
+		cred.GET("/generate-key", credHandler.GenerateKey)
 		cred.POST("", credHandler.Create)
 		cred.PUT("/:id", credHandler.Update)
 		cred.DELETE("/:id", credHandler.Delete)
@@ -214,6 +219,56 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 		reg.GET("/:id/tags", regHandler.Tags)
 		reg.GET("/:id/manifest", regHandler.Manifest)
 		reg.DELETE("/:id/repo", regHandler.DeleteRepo)
+	}
+
+	// 工具-容器镜像漏洞扫描：扫 Registry 里的镜像 tag（不是运行中的容器）。
+	// P1 引擎是外挂 trivy，结果按 OSV 口径落库（vuln_id / fixed），便于后续换自研匹配。
+	// 任务范式与 linuxpatch 一致：后台跑 + 前端轮询（扫描是长任务，不需要 SSE）
+	csHandler := containerscanapi.NewHandler(containerscanapi.Deps{
+		Scans:      repo.NewContainerScanRepo(),
+		Registries: regRepo,
+		CryptoS:    deps.CryptoService,
+		Settings:   deps.Settings,
+	})
+	cs := protected.Group("/containerscan")
+	{
+		cs.POST("/scan", csHandler.StartScan)
+		cs.GET("/progress", csHandler.Progress)
+		cs.GET("/scans", csHandler.Scans)
+		cs.GET("/scan/:id", csHandler.ScanDetail)
+		cs.DELETE("/scan/:id", csHandler.DeleteScan)
+		cs.GET("/engine", csHandler.Engine)
+		cs.PUT("/engine", csHandler.SetEngine)
+		// 引擎自动安装：下载 trivy 到 data/bin（POST 发起、GET 轮询进度，同一路径）
+		cs.POST("/engine/install", csHandler.InstallEngine)
+		cs.GET("/engine/install", csHandler.InstallEngineProgress)
+	}
+
+	// 工具-文档速览：docx / xlsx / pdf / md / txt 只读预览（xlsx 支持值级另存），
+	// 并支持 AI 阅读分析（SSE 流式，只喂本地文本，不接触远端）。
+	// 解析全用标准库，不引第三方文档 SDK；pdf 直接以原始字节流交给 WebView2 内置查看器。
+	docsHandler := docsapi.NewHandler(docsapi.Deps{
+		Settings: deps.Settings,
+		CryptoS:  deps.CryptoService,
+	})
+	dc := protected.Group("/docs")
+	{
+		dc.POST("/open", docsHandler.Open)
+		dc.GET("/raw", docsHandler.Raw)
+		dc.POST("/save", docsHandler.Save)
+		dc.POST("/ai", docsHandler.AIStart)
+		// 对话：问答 + 按指令改写（改写结果以 md-replace 围栏返回，前端确认后应用）
+		dc.POST("/chat", docsHandler.Chat)
+		dc.POST("/save-text", docsHandler.SaveText)
+		// 草稿：改过的文档才写本地临时副本，重启/刷新后恢复；保存或关闭即删除
+		dc.POST("/drafts", docsHandler.SaveDraft)
+		dc.GET("/drafts", docsHandler.ListDrafts)
+		dc.DELETE("/drafts", docsHandler.DeleteDraft)
+		// 改动快照：AI 改写前存一份到 data/knowledge/<session>/，保存成功后清理
+		dc.POST("/snapshot", docsHandler.Snapshot)
+		dc.GET("/snapshots", docsHandler.Snapshots)
+		dc.GET("/snapshot", docsHandler.SnapshotContent)
+		dc.DELETE("/snapshots", docsHandler.DropSnapshots)
 	}
 
 	// 工具-Elasticsearch 连接与浏览
@@ -385,6 +440,52 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 		// key 浏览：结尾模糊匹配 + 游标会话（首次 / 更多 / 全部共用一个接口）
 		rd.POST("/:id/keys", redisHandler.Keys)
 		rd.GET("/:id/key", redisHandler.Key)
+	}
+
+	// 工具-漏洞修复（RHEL 系）：后台扫描任务 + 轮询进度 + 计划表（照 mysql 导入进度的口径，不走 SSE）；
+	// v2 增加按公告粒度的远程执行（需重启的公告默认拦截，见 api/tool/linuxpatch/exec.go）
+	linuxpatchHandler := linuxpatchapi.NewHandler(linuxpatchapi.Deps{
+		HostRepo:    hostRepo,
+		CredRepo:    credRepo,
+		CryptoS:     deps.CryptoService,
+		SSHC:        deps.SSHClient,
+		ExecLogRepo: repo.NewPatchExecLogRepo(),
+	})
+	lp := protected.Group("/linuxpatch")
+	{
+		lp.POST("/scan", linuxpatchHandler.StartScan)
+		lp.GET("/progress", linuxpatchHandler.ScanProgress)
+		lp.GET("/plan", linuxpatchHandler.ScanPlan)
+		lp.POST("/execute", linuxpatchHandler.StartExec)
+		lp.GET("/execute/progress", linuxpatchHandler.ExecProgress)
+		lp.GET("/execute/result", linuxpatchHandler.ExecResult)
+		lp.GET("/exec/logs", linuxpatchHandler.ExecLogs)
+		lp.GET("/exec/log/:id", linuxpatchHandler.ExecLogDetail)
+	}
+
+	// 工具-主机安全审计（v1 仅 Rocky）：SSH 只读采集（脚本内置不可传参）→ 规则判定 →
+	// 报告留痕；AI 解读单独走 SSE（只分析拉回本地的文本，永不接触主机）
+	hostsecHandler := hostsecapi.NewHandler(hostsecapi.Deps{
+		HostRepo: hostRepo,
+		CredRepo: credRepo,
+		CryptoS:  deps.CryptoService,
+		SSHC:     deps.SSHClient,
+		Settings: deps.Settings,
+		Reports:  repo.NewHostsecReportRepo(),
+	})
+	hs := protected.Group("/hostsec")
+	{
+		hs.POST("/scan", hostsecHandler.StartScan)
+		hs.GET("/progress", hostsecHandler.ScanProgress)
+		hs.GET("/report", hostsecHandler.ScanReport)
+		hs.GET("/reports", hostsecHandler.ReportList)
+		hs.GET("/report/detail", hostsecHandler.ReportDetail)
+		hs.POST("/ai", hostsecHandler.StartAI)
+		// 多主机融合分析：把同一批主机的报告合成一份集群视角报告（SSE）
+		hs.POST("/fusion", hostsecHandler.Fusion)
+		hs.GET("/fusions", hostsecHandler.ListFusions)
+		hs.GET("/fusions/:id", hostsecHandler.GetFusion)
+		hs.DELETE("/fusions/:id", hostsecHandler.DeleteFusion)
 	}
 
 	// 工具-监控查询：Prometheus / VictoriaMetrics 查询（AI 生成 PromQL / 解读结果）

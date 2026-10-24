@@ -45,6 +45,12 @@ var migrations = []migration{
 	{35, migrateV35},
 	{36, migrateV36},
 	{37, migrateV37},
+	{38, migrateV38},
+	{39, migrateV39},
+	{40, migrateV40},
+	{41, migrateV41},
+	{42, migrateV42},
+	{43, migrateV43},
 }
 
 // migrateV33 工具-MySQL：使用记录（两张互不相关的表）。
@@ -1119,6 +1125,208 @@ func migrateV37(db *sql.DB) error {
 			synced_at  TEXT NOT NULL DEFAULT '',
 			updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 		)`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateV38 工具-漏洞修复：远程执行记录（linux_patch_exec_logs）。
+//
+// 按「块」持久留档：一块 = 一条实际下发的 dnf/yum upgrade --advisory=… 命令
+// （最多 execChunkSize 条公告并成一个事务）。内存里的执行任务 30 分钟即过期，
+// 审计页「修复记录」页签靠这张表看历史——命令原文、结果、输出尾、dnf 事务号、
+// 执行时间与耗时都留档。按保留期清理（并入 runRetentionLoop，与其余日志同源）。
+func migrateV38(db *sql.DB) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS linux_patch_exec_logs (
+			id              INTEGER PRIMARY KEY AUTOINCREMENT,
+			run_key         TEXT NOT NULL DEFAULT '',
+			host_id         INTEGER NOT NULL DEFAULT 0,
+			host_name       TEXT NOT NULL DEFAULT '',
+			host_ip         TEXT NOT NULL DEFAULT '',
+			advisories      TEXT NOT NULL DEFAULT '',
+			advisory_count  INTEGER NOT NULL DEFAULT 0,
+			cmd             TEXT NOT NULL DEFAULT '',
+			status          TEXT NOT NULL DEFAULT '',
+			rc              INTEGER NOT NULL DEFAULT 0,
+			tail            TEXT NOT NULL DEFAULT '',
+			history_id      TEXT NOT NULL DEFAULT '',
+			include_restart INTEGER NOT NULL DEFAULT 0,
+			started_at      TEXT NOT NULL DEFAULT '',
+			duration_ms     INTEGER NOT NULL DEFAULT 0,
+			created_at      TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_lp_exec_logs_created ON linux_patch_exec_logs(created_at)`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateV39 工具-漏洞修复：执行输出的**流式落库分片**（linux_patch_exec_outputs）。
+//
+// 执行脚本的输出在 onLog 回调里边流边追加写库（约 16KB 一片），解决两件事：
+//   - 会话快照（streamTee）有 1MB 上限，超限会截尾——把尾部的块结束标记切掉会让解析误判；
+//     解析改为优先从落库拼回的完整内容做，彻底不受快照上限影响；
+//   - 应用中途关闭/崩溃时，已产出的日志不丢（成功转存成按块记录后分片即删，
+//     失败/残留由保留期统一回收）。
+func migrateV39(db *sql.DB) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS linux_patch_exec_outputs (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			run_key    TEXT NOT NULL DEFAULT '',
+			host_id    INTEGER NOT NULL DEFAULT 0,
+			seq        INTEGER NOT NULL DEFAULT 0,
+			content    TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_lp_exec_outputs_run ON linux_patch_exec_outputs(run_key, host_id, seq)`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateV40 工具-主机安全审计：报告留痕（hostsec_reports）。
+//
+// 一次只读采集产出一份报告，findings 存整块 JSON（发现项结构随规则演进，
+// 拆列每次加字段都是一次迁移；读取方只有平台自己，整块存成本最低）。
+func migrateV40(db *sql.DB) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS hostsec_reports (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			host_id    INTEGER NOT NULL,
+			host_name  TEXT NOT NULL DEFAULT '',
+			host_ip    TEXT NOT NULL DEFAULT '',
+			os         TEXT NOT NULL DEFAULT '',
+			findings   TEXT NOT NULL DEFAULT '[]',
+			created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_hostsec_reports_host ON hostsec_reports(host_id, id)`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateV41 主机安全审计：**按主机的原始采集快照**（hostsec_snapshots）。
+//
+// 用户口径：「采集数据按主机持久化本地存储，每次分析先清空重新采集、落库；
+// AI 解读时发送落库文本 + 主机信息（OS/IP/主机名）」。所以一张表、一个主机一行：
+// 每次体检 UPSERT 覆盖（旧数据即「清空」），raw 为本次原始分段文本（写库前封顶 512KB）；
+// findings 历史仍按报告留痕（hostsec_reports），两张表各司其职。
+func migrateV41(db *sql.DB) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS hostsec_snapshots (
+			host_id    INTEGER PRIMARY KEY,
+			host_name  TEXT NOT NULL DEFAULT '',
+			host_ip    TEXT NOT NULL DEFAULT '',
+			os         TEXT NOT NULL DEFAULT '',
+			raw        TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+		)`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateV42 工具-容器镜像漏洞扫描：扫描记录 + 漏洞明细（container_scans / container_scan_vulns）。
+//
+// 为什么摘要与明细分两张表：列表页只需要摘要（一次扫描一行），明细动辄上千行，
+// 混在一起每次列表都要扫大表。漏洞表按 scan_id 建索引，详情一次取回。
+// aliases 存 JSON 数组（CVE 与 GHSA 的对应关系长度不定，拆列得不偿失）。
+func migrateV42(db *sql.DB) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS container_scans (
+			id            INTEGER PRIMARY KEY AUTOINCREMENT,
+			registry_id   INTEGER NOT NULL DEFAULT 0,
+			registry_name TEXT NOT NULL DEFAULT '',
+			image         TEXT NOT NULL DEFAULT '',
+			repo          TEXT NOT NULL DEFAULT '',
+			tag           TEXT NOT NULL DEFAULT '',
+			digest        TEXT NOT NULL DEFAULT '',
+			platform      TEXT NOT NULL DEFAULT '',
+			os_family     TEXT NOT NULL DEFAULT '',
+			os_version    TEXT NOT NULL DEFAULT '',
+			status        TEXT NOT NULL DEFAULT 'running',
+			error         TEXT NOT NULL DEFAULT '',
+			engine        TEXT NOT NULL DEFAULT '',
+			engine_version TEXT NOT NULL DEFAULT '',
+			db_updated_at TEXT NOT NULL DEFAULT '',
+			vuln_total    INTEGER NOT NULL DEFAULT 0,
+			critical      INTEGER NOT NULL DEFAULT 0,
+			high          INTEGER NOT NULL DEFAULT 0,
+			medium        INTEGER NOT NULL DEFAULT 0,
+			low           INTEGER NOT NULL DEFAULT 0,
+			unknown       INTEGER NOT NULL DEFAULT 0,
+			fixable       INTEGER NOT NULL DEFAULT 0,
+			started_at    TEXT NOT NULL DEFAULT '',
+			finished_at   TEXT NOT NULL DEFAULT '',
+			duration_ms   INTEGER NOT NULL DEFAULT 0,
+			created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_container_scans_image ON container_scans(registry_id, image, id)`,
+		`CREATE TABLE IF NOT EXISTS container_scan_vulns (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			scan_id    INTEGER NOT NULL,
+			vuln_id    TEXT NOT NULL DEFAULT '',
+			aliases    TEXT NOT NULL DEFAULT '[]',
+			pkg_name   TEXT NOT NULL DEFAULT '',
+			pkg_path   TEXT NOT NULL DEFAULT '',
+			installed  TEXT NOT NULL DEFAULT '',
+			fixed      TEXT NOT NULL DEFAULT '',
+			severity   TEXT NOT NULL DEFAULT '',
+			cvss       REAL NOT NULL DEFAULT 0,
+			title      TEXT NOT NULL DEFAULT '',
+			primary_url TEXT NOT NULL DEFAULT '',
+			target     TEXT NOT NULL DEFAULT '',
+			class      TEXT NOT NULL DEFAULT '',
+			layer      TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_container_scan_vulns_scan ON container_scan_vulns(scan_id, severity)`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateV43 多主机融合分析记录（hostsec_fusion_reports）。
+//
+// 用户口径：「融合分析关闭之后无法打开，需要保留分析记录，也可以删除」。
+// 与 hostsec_reports 分开建表：融合报告是跨机结论，不归属任何单台主机，
+// 按「当时选了哪几台」整份留存才有意义（主机变了就不该复用旧结论）。
+func migrateV43(db *sql.DB) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS hostsec_fusion_reports (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			host_ids   TEXT NOT NULL DEFAULT '',
+			host_names TEXT NOT NULL DEFAULT '',
+			host_count INTEGER NOT NULL DEFAULT 0,
+			content    TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_fusion_created ON hostsec_fusion_reports(id DESC)`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {

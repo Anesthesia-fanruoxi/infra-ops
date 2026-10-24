@@ -391,6 +391,10 @@ func (h *Handler) Query(c *gin.Context) {
 
 	mode := h.modes.get(conn.ID, defaultMode(conn))
 	if an.RequireConfirm() && !req.Confirmed {
+		// 附带影响分析：动作 + 目标表规模 + 该版本的在线 DDL 能力，
+		// 让「建空表」与「给 300 万行的表加字段」在弹窗上呈现出不同的分量。
+		// 分析自身失败只会让 impact 少几条依据，不改变门禁结论。
+		impact := h.analyzeImpact(conn, strings.TrimSpace(req.Schema), stmts, an)
 		resp.OK(c, gin.H{
 			"need_confirm":    true,
 			"mode":            mode,
@@ -399,6 +403,7 @@ func (h *Handler) Query(c *gin.Context) {
 			"statement_count": len(an.Statements),
 			"confirm_level":   confirmLevel(mode, an.Type),
 			"statements":      an.Statements,
+			"impact":          impact,
 		})
 		return
 	}

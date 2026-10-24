@@ -2,14 +2,17 @@
 //
 // 背景：大文件经 webview 内的 multipart/blob 流量会由资产服务器整段缓冲在内存
 // （wailsapp/wails#2847 同类限制），桌面端统一改为：
-//   1. Go 侧弹原生打开/保存对话框取得本地路径（webview 不搬运字节流）；
-//   2. Go 侧流式读写（SFTP 上传下载、套件资产入库）。
+//  1. Go 侧弹原生打开/保存对话框取得本地路径（webview 不搬运字节流）；
+//  2. Go 侧流式读写（SFTP 上传下载、套件资产入库）。
+//
 // 前端经 Call.ByName('infra-ops/desktop.FileService.*') 调用；浏览器调试环境
 // （window.__INFRA_DESKTOP__ 为假）仍走原 HTTP FormData 路径。
 package desktop
 
 import (
+	"bytes"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -197,6 +200,19 @@ func (s *FileService) PickBackupFile(title string) (string, error) {
 // 导出走「Go 侧边算边写」而不是把文件吐回前端，所以必须先在这里拿到路径——
 // 大文件经 webview 缓冲会吃掉整个窗口的内存（见文件头说明）。
 func (s *FileService) SaveFile(title, defaultName, filterName, filterPattern string) (string, error) {
+	return s.saveFile(title, defaultName, filterName, filterPattern, "")
+}
+
+// SaveDocFile 文档另存：默认目录为桌面。
+//
+// 文档速览的用户预期与通用导出不同：随手写的笔记/文本默认落在桌面，
+// 省掉每次从「文档」目录再点回桌面的步骤。其余行为与 SaveFile 一致。
+func (s *FileService) SaveDocFile(title, defaultName, filterName, filterPattern string) (string, error) {
+	return s.saveFile(title, defaultName, filterName, filterPattern, desktopDir())
+}
+
+// saveFile 保存对话框的公共实现；dir 为空表示沿用系统默认目录。
+func (s *FileService) saveFile(title, defaultName, filterName, filterPattern, dir string) (string, error) {
 	if strings.TrimSpace(title) == "" {
 		title = "保存文件"
 	}
@@ -214,6 +230,7 @@ func (s *FileService) SaveFile(title, defaultName, filterName, filterPattern str
 	dlg.SetOptions(&application.SaveFileDialogOptions{
 		Title:                title,
 		Filename:             defaultName,
+		Directory:            dir,
 		CanCreateDirectories: true,
 		Filters:              filters,
 		Window:               s.window,
@@ -223,6 +240,39 @@ func (s *FileService) SaveFile(title, defaultName, filterName, filterPattern str
 		return "", nil
 	}
 	return saved, err
+}
+
+// desktopDir 返回桌面目录。Windows 的「桌面」可能被 OneDrive 重定向，
+// 因此按常见位置依次探测；都找不到时退回用户主目录，至少保证目录存在。
+func desktopDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	candidates := []string{
+		filepath.Join(home, "Desktop"),
+		filepath.Join(home, "OneDrive", "Desktop"),
+	}
+	for _, p := range candidates {
+		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+			return p
+		}
+	}
+	return home
+}
+
+// SaveTextFile 保存小段文本（AI 安全报告 Markdown 等）：对话框取路径后直接落盘。
+// 文本只有几十 KB，经 webview 传参没有内存压力，一步式即可；大文件导出仍走
+// SaveFile 取路径 + Go 侧边算边写（见文件头说明）。
+func (s *FileService) SaveTextFile(title, defaultName, filterName, filterPattern, content string) (string, error) {
+	path, err := s.SaveFile(title, defaultName, filterName, filterPattern)
+	if err != nil || path == "" {
+		return path, err
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		return "", fmt.Errorf("写入文件失败: %w", err)
+	}
+	return path, nil
 }
 
 // PickAssetFile 弹出原生文件对话框选择套件资产文件（按期望文件名扩展名过滤），
@@ -247,4 +297,54 @@ func (s *FileService) PickAssetFile(expectedName string) (string, error) {
 // StoreAsset 把本地文件入库为套件部署资产（校验命名规则、大小上限与文件名匹配套件声明）。
 func (s *FileService) StoreAsset(assetKey, version, fileName, localPath string) (*model.StackAsset, error) {
 	return stack.StoreLocalAssetFile(assetKey, version, fileName, localPath)
+}
+
+// PickPrivateKeyFile 选择本地 SSH 私钥文件并读回文本（新增凭据的「上传私钥」用）；取消返回 nil。
+//
+// 只读文本且限制 64KB：私钥通常只有几 KB，超出的多半是选错了文件；
+// 含 NUL 字节的按二进制拒绝（避免把 id_rsa.pub 之外的随机文件内容塞进表单）。
+// 内容不落盘，读回来交给前端填表单，保存时仍走「加密后存库」这条路。
+func (s *FileService) PickPrivateKeyFile(title string) (*model.CredentialKeyFile, error) {
+	if strings.TrimSpace(title) == "" {
+		title = "选择 SSH 私钥文件"
+	}
+	path, err := s.app.Dialog.OpenFile().
+		SetTitle(title).
+		CanChooseFiles(true).
+		CanChooseDirectories(false).
+		AddFilter("SSH 私钥", "*.pem;*.key;*.ppk;*.txt;id_rsa;id_ecdsa;id_ed25519").
+		AddFilter("所有文件", "*.*").
+		AttachToWindow(s.window).
+		PromptForSingleSelection()
+	if isDialogCancelled(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if fi.IsDir() {
+		return nil, fmt.Errorf("选中的是目录，请选择私钥文件")
+	}
+	const maxKeyBytes = 64 << 10
+	if fi.Size() > maxKeyBytes {
+		return nil, fmt.Errorf("文件过大（%d KB），私钥文件通常只有几 KB", fi.Size()>>10)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if i := bytes.IndexByte(raw, 0); i >= 0 {
+		return nil, fmt.Errorf("这不是文本文件（含二进制内容），请选择 SSH 私钥")
+	}
+	return &model.CredentialKeyFile{
+		Path:     path,
+		FileName: filepath.Base(path),
+		Content:  string(raw),
+		Size:     fi.Size(),
+	}, nil
 }

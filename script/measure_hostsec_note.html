@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>measure · 主机安全补充说明</title>
+  <link rel="stylesheet" href="../template/static/vendor/element-plus.css">
+  <link rel="stylesheet" href="../template/static/style.css">
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { background: #F4F6FA; }
+    #app { height: 100%; display: flex; flex-direction: column; }
+    #app > .content { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 16px 20px; box-sizing: border-box; overflow: auto; }
+    #out {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 999999;
+      margin: 0; padding: 8px 12px; background: #111827; color: #A7F3D0;
+      font: 12.5px/1.5 Consolas, Menlo, monospace; white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <pre id="out">pending</pre>
+
+  <script src="../template/static/vendor/vue.global.prod.js"></script>
+  <script src="../template/static/vendor/element-plus.min.js"></script>
+  <script src="../template/static/vendor/element-plus-icons-vue.min.js"></script>
+  <script src="../template/static/vendor/element-plus-zh-cn.min.js"></script>
+  <script src="../template/static/pages/hostsec.js"></script>
+
+  <script>
+// ?mode=note   分析前补充弹框（start）
+// ?mode=append 结果后追加弹框（append，AI 弹框同时开着看层级）
+// ?mode=ai     只看 AI 弹框里的「已附加背景」条
+const MODE = new URLSearchParams(location.search).get('mode') || 'note'
+
+const REPORT = {
+  id: 9, report_id: 9, host_id: 1,
+  host_name: 'web-01', host_ip: '10.0.0.5', os: 'Rocky 9.4',
+  marked_at: '2026-10-20 09:30:00', created_at: '2026-10-20 09:30:00',
+  findings: [{ level: 'warn', module: '网络暴露面', title: 'sshd 监听 0.0.0.0:22', detail: '示例', evidence: ['LISTEN 0 128 0.0.0.0:22'], advice: '' }]
+}
+const NOTE = '阿里云 ECS，安全组仅放通 22/443，22 限制来源为公司出口 IP；3306 只监听内网，未对公网暴露'
+
+window.api = {
+  get(url) {
+    if (url === '/hosts') return Promise.resolve({ code: 0, data: { list: [], total: 0 } })
+    return Promise.resolve({ code: 0, data: { list: [], total: 0 } })
+  },
+  post() { return Promise.resolve({ code: 0, data: {} }) }
+}
+
+const app = Vue.createApp({
+  template: '<div class="content"><div class="page-fade"><hostsec-page ref="page" /></div></div>',
+  components: { 'hostsec-page': window.HostsecPage },
+  mounted() {
+    setTimeout(() => {
+      const p = this.$refs.page
+      if (!p) return
+      p.active = REPORT
+      p.aiNote[9] = NOTE
+      p.aiText[9] = '## 总体结论与风险定级\n\n**较低风险**。sshd 监听 22 端口，但据使用者补充仅安全组内可达。\n'
+      if (MODE === 'note') p.openNote(REPORT, 'start')
+      if (MODE === 'append') { p.aiOpen = true; p.aiDone = true; p.openNote(REPORT, 'append') }
+      if (MODE === 'ai') { p.aiOpen = true; p.aiDone = true }
+    }, 500)
+  }
+})
+app.use(ElementPlus)
+app.mount('#app')
+
+const num = (el, p) => el ? Math.round(el.getBoundingClientRect()[p]) : -1
+setTimeout(() => {
+  const dlg = document.querySelector('.hs-note-dialog')
+  const ta = dlg ? dlg.querySelector('textarea') : null
+  const btns = dlg ? Array.from(dlg.querySelectorAll('.el-dialog__footer button')).map(b => b.textContent.trim()) : []
+  const title = dlg ? (dlg.querySelector('.el-dialog__title') || {}).textContent : ''
+  const noteBar = document.querySelector('.hs-ai-note')
+  const noteText = noteBar ? noteBar.textContent.replace(/\s+/g, ' ').trim() : ''
+  const noteBtn = Array.from(document.querySelectorAll('.hs-ai-note-btn')).map(b => b.textContent.trim())
+  const maxlen = ta ? ta.getAttribute('maxlength') : ''
+  const font = ta ? getComputedStyle(ta).fontFamily.split(',')[0] : ''
+
+  let fails = []
+  if (MODE === 'note' || MODE === 'append') {
+    if (!dlg) fails.push('补充说明弹框没渲染')
+    if (btns.indexOf('取消') < 0) fails.push('缺少取消按钮')
+    if (MODE === 'note') {
+      if (title.indexOf('分析前的补充说明') < 0) fails.push('标题不对：' + title)
+      if (btns.indexOf('跳过直接分析') < 0) fails.push('分析前缺少「跳过直接分析」')
+      if (btns.indexOf('开始分析') < 0) fails.push('分析前缺少「开始分析」')
+    } else {
+      if (title.indexOf('补充背景并重新分析') < 0) fails.push('标题不对：' + title)
+      if (btns.indexOf('重新分析') < 0) fails.push('追加模式缺少「重新分析」')
+      if (btns.indexOf('跳过直接分析') >= 0) fails.push('追加模式不应出现「跳过」')
+    }
+    if (maxlen !== '2000') fails.push('未限制 2000 字，实际 ' + maxlen)
+  }
+  if (MODE === 'ai' || MODE === 'append') {
+    if (!noteBar) fails.push('AI 弹框没有显示已附加背景')
+    if (noteText.indexOf('安全组') < 0) fails.push('背景文本没显示：' + noteText)
+    if (noteBtn.indexOf('补充背景并重新分析') < 0) fails.push('AI 弹框缺少追加入口')
+  }
+
+  document.getElementById('out').textContent =
+    'mode=' + MODE + '  viewport=' + window.innerWidth + 'x' + window.innerHeight + '\n' +
+    'dialog=' + (dlg ? Math.round(dlg.getBoundingClientRect().width) + 'x' + Math.round(dlg.getBoundingClientRect().height) : 'none') +
+    '  title=' + (title || '-') + '  btn=[' + btns.join(' / ') + ']' +
+    '\nmaxlen=' + maxlen + '  font=' + font +
+    '  noteBar=' + (noteBar ? 'yes' : 'no') + '  noteBtn=[' + noteBtn.join(' / ') + ']' +
+    '\n' + (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：补充说明入口与展示符合预期')
+}, 1500)
+  </script>
+</body>
+</html>

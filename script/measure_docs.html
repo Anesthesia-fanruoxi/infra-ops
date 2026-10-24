@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>measure · 文档速览</title>
+  <link rel="stylesheet" href="../template/static/vendor/element-plus.css">
+  <link rel="stylesheet" href="../template/static/style.css">
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { background: #F4F6FA; }
+    #app { height: 100%; display: flex; flex-direction: column; }
+    #app > .content { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 16px 20px; box-sizing: border-box; }
+    #app > .content > .page-fade { flex: 1; min-height: 0; }
+    #out {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 999999;
+      margin: 0; padding: 8px 12px; background: #111827; color: #A7F3D0;
+      font: 12.5px/1.5 Consolas, Menlo, monospace; white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <pre id="out">pending</pre>
+
+  <script src="../template/static/vendor/vue.global.prod.js"></script>
+  <script src="../template/static/vendor/element-plus.min.js"></script>
+  <script src="../template/static/vendor/element-plus-icons-vue.min.js"></script>
+  <script src="../template/static/vendor/element-plus-zh-cn.min.js"></script>
+  <script src="../template/static/markdown.js"></script>
+  <script src="../template/static/pages/docs_chat.js"></script>
+  <script src="../template/static/pages/docs.js"></script>
+
+  <script>
+const MODE = new URLSearchParams(location.search).get('mode') || 'docx'
+
+// 假 SSE：按 24 字一档推 delta，模拟真实流式（用于验证围栏拆分与「应用」按钮）
+const AI_REPLY = '好的，改写如下：\n\n```md-replace\n# 部署手册（精简版）\n\n1. 准备主机与凭据\n2. 选择套件并部署\n3. 验收并记录\n```\n\n去掉了长表格，压缩成三步清单。'
+window.__INFRA_SSE__ = {
+  post(url, body, h) {
+    if (url === '/api/docs/chat') window.__lastChat = body
+    let i = 0
+    const step = () => {
+      if (i >= AI_REPLY.length) { if (h.onEnd) h.onEnd(); return }
+      h.onEvent('delta', JSON.stringify({ text: AI_REPLY.slice(i, i + 24) }))
+      i += 24
+      setTimeout(step, 12)
+    }
+    setTimeout(step, 20)
+  }
+}
+
+const DOCX_HTML = `
+<h1>部署说明</h1>
+<p>本文档说明 <strong>infra-ops</strong> 的部署步骤，共 <em>三步</em>。</p>
+<p class="docx-empty"></p>
+<ul class="docx-ul"><li>准备主机与凭据</li><li>选择套件模板</li><li>执行部署并验收</li></ul>
+<table class="docx-table"><tbody>
+  <tr><td><p>阶段</p></td><td><p>耗时</p></td></tr>
+  <tr><td><p>准备</p></td><td><p>10 分钟</p></td></tr>
+  <tr><td><p>部署</p></td><td><p>30 分钟</p></td></tr>
+</tbody></table>
+<p><img class="docx-img" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iNjAiPjxyZWN0IHdpZHRoPSIyMDAiIGhlaWdodD0iNjAiIGZpbGw9IiNlZWYiLz48dGV4dCB4PSIxMiIgeT0iMzYiIGZvbnQtc2l6ZT0iMTQiPuaIluiIqiBpbWFnZTwvdGV4dD48L3N2Zz4=" alt=""></p>
+<p class="docx-right">—— 运维组</p>`
+
+const SHEET_ROWS = [
+  [{ v: '季度销售汇总' }, { v: '' }, { v: '' }],
+  [{ v: '季度' }, { v: '金额' }, { v: '备注' }],
+  [{ v: 'Q1' }, { v: '128000' }, { v: '' }],
+  [{ v: 'Q2' }, { v: '143500' }, { v: '含新签' }],
+  [{ v: 'Q3' }, { v: '98000' }, { v: '' }],
+  [{ v: 'Q4' }, { v: '176200' }, { v: '含续费' }],
+  [{ v: '合计' }, { v: '545700' }, { v: '' }],
+  [{ v: '' }, { v: '' }, { v: '' }]
+]
+const XLSX_DOC = {
+  kind: 'xlsx', name: '季度汇总.xlsx', size: 20480, warning: '',
+  sheets: [
+    { name: '汇总', rows: SHEET_ROWS, cols: 3, merges: [{ r1: 0, c1: 0, r2: 0, c2: 2 }] },
+    { name: '明细', rows: [[{ v: 'A' }]], cols: 1, merges: [] }
+  ]
+}
+const DOCX_DOC = { kind: 'docx', name: '部署说明.docx', size: 53248, warning: '', html: DOCX_HTML }
+
+const MD_TEXT = `# 部署手册
+
+infra-ops 的**部署流程**共三步，详见下表。
+
+## 前置条件
+
+- 主机已纳管，凭据可登录
+- 镜像仓库可访问
+- 数据库端口 \`3306\` 放通
+
+| 阶段 | 耗时 | 负责人 |
+|---|---|---|
+| 准备 | 10 分钟 | 运维 |
+| 部署 | 30 分钟 | 运维 |
+| 验收 | 15 分钟 | 研发 |
+
+> 注意：回滚必须在验收前完成，否则要重新走审批。
+
+\`\`\`bash
+systemctl restart infra-ops
+\`\`\`
+
+---
+
+最后更新：2026-10-21`
+
+const MD_DOC = { kind: 'text', format: 'markdown', name: '部署手册.md', size: 1024, warning: '', text: MD_TEXT }
+const LOG_DOC = {
+  kind: 'text', format: 'plain', name: 'app.log', size: 4096,
+  warning: '文件不是 UTF-8，已按 GB18030 解码显示',
+  text: '[2026-10-21 10:00:01] INFO  start\n[2026-10-21 10:00:03] ERROR disk full: /data\n[2026-10-21 10:00:05] WARN  retry in 5s'
+}
+const AI_TEXT = `## 一句话结论
+
+这是一份三步部署手册，流程完整但**缺少回滚步骤**。
+
+## 核心内容
+
+- 前置条件：主机纳管、凭据可用、3306 放通
+- 部署分准备 / 部署 / 验收三阶段，共 55 分钟
+
+## 关键数据与结论
+
+| 阶段 | 耗时 |
+|---|---|
+| 准备 | 10 分钟 |
+| 部署 | 30 分钟 |
+
+## 风险与疑点
+
+- 文档未提及回滚方案，验收前出问题只能人工介入
+- 3306 放通范围未写明
+
+## 待办与建议
+
+\`\`\`bash
+firewall-cmd --query-port=3306/tcp
+\`\`\``
+
+let SN = 0
+const SNAPS = []
+// 模拟「上次没保存就退出」的两份草稿（恢复场景）
+const RESTORE_DRAFTS = [
+  { id: 'abcd1234-r1', name: '恢复的笔记.md', kind: 'text', format: 'markdown', encoding: 'utf-8',
+    text: '# 恢复的笔记\n\n这是上次没保存的草稿内容。', path: 'D:/note.md', active_sheet: 0, updated_at: '2026-10-22 10:00:00' },
+  { id: 'abcd1234-r2', name: '未命名-7.txt', kind: 'text', format: 'plain', encoding: 'utf-8',
+    text: '新建但还没保存的内容', path: '', active_sheet: 0, updated_at: '2026-10-22 09:00:00' }
+]
+window.__draftPosts = 0
+window.api = {
+  delete(url) {
+    if (url === '/docs/snapshots') window.__snapDeletes = (window.__snapDeletes || 0) + 1
+    if (url === '/docs/drafts') window.__draftDeletes = (window.__draftDeletes || 0) + 1
+    SN = 0; SNAPS.length = 0
+    return Promise.resolve({ code: 0, data: {} })
+  },
+  post(url, body) {
+    if (url === '/docs/drafts') { window.__draftPosts += 1; return Promise.resolve({ code: 0, data: {} }) }
+    if (url === '/docs/snapshot') {
+      SN++
+      const name = String(SN).padStart(2, '0') + '-14000' + SN + '.md'
+      SNAPS.push({ seq: SN, name, reason: body.reason, at: '2026-10-21 14:0' + SN + ':00', size: (body.content || '').length })
+      return Promise.resolve({ code: 0, data: { count: SN, seq: SN, name } })
+    }
+    if (url === '/docs/open') {
+      const map = { docx: DOCX_DOC, xlsx: XLSX_DOC, md: MD_DOC, text: LOG_DOC, ai: MD_DOC, chat: MD_DOC, snap: MD_DOC, tabs: MD_DOC, styles: LOG_DOC, quote: MD_DOC, quotebtn: MD_DOC, closeask: MD_DOC, closeaskui: MD_DOC }
+      return Promise.resolve({ code: 0, data: { doc: map[MODE] || DOCX_DOC, path: (body && body.path) || 'D:/x' } })
+    }
+    return Promise.resolve({ code: 0, data: {} })
+  },
+  get(url) {
+    if (url === '/docs/drafts') {
+      return Promise.resolve({ code: 0, data: { items: MODE === 'restore' ? RESTORE_DRAFTS : [] } })
+    }
+    if (url === '/docs/snapshots') return Promise.resolve({ code: 0, data: { items: SNAPS.slice() } })
+    if (url === '/docs/snapshot') return Promise.resolve({ code: 0, data: { content: '# 恢复的版本\n\n这是从快照恢复的内容。' } })
+    return Promise.resolve({ code: 0, data: {} })
+  }
+}
+
+const app = Vue.createApp({
+  template: '<div class="content"><div class="page-fade"><docs-page ref="page" /></div></div>',
+  components: { 'docs-page': window.DocsPage },
+  mounted() {
+    setTimeout(() => {
+      const p = this.$refs.page
+      if (!p) return
+      window.__page = p
+      if (MODE !== 'restore') p.openPath('D:/x')
+      if (MODE === 'tabs') {
+        // 多标签：再开一个文件 + 新建两个未命名文档，并模拟第一份有未保存改动
+        setTimeout(async () => {
+          await p.openPath('D:/y.md')
+          p.newDoc()
+          p.newDoc()
+          p.tabs[0].doc.text = '# 改过的内容'
+          p.markDirty(p.tabs[0])
+          // 新功能：新建文档左下角命名/类型切换 + 行号 + 编辑态 Markdown 高亮
+          p.onTypeSelect('md')
+          p.active.doc.text = '# 标题\n第二行 **重点**'
+        }, 250)
+      }
+      if (MODE === 'styles') {
+        // 日志编辑态：行号 + 高亮叠层
+        setTimeout(() => { p.editing = true }, 500)
+      }
+      if (MODE === 'quote' || MODE === 'quotebtn') {
+        // 选中第 3~5 行，让引用按钮浮到选区左侧
+        setTimeout(() => {
+          p.editing = true
+          setTimeout(() => {
+            const ta = document.querySelector('.doc-editor .doc-edit')
+            if (!ta) return
+            const lines = ta.value.split('\n')
+            const start = lines.slice(0, 2).join('\n').length + 1
+            const end = start + lines.slice(2, 5).join('\n').length
+            ta.focus()
+            ta.setSelectionRange(start, end)
+            ta.dispatchEvent(new Event('select'))
+          }, 350)
+        }, 400)
+      }
+      if (MODE === 'closeask' || MODE === 'closeaskui') {
+        // 改一笔 + 存一份快照 → 关标签弹三选一
+        setTimeout(async () => {
+          p.active.editing = true
+          p.doc.text = (p.doc.text || '') + '\n新增一行'
+          p.markDirty(p.active)
+          await p.snapshot('ai-rewrite')
+          p.closeTab(p.active)
+        }, 300)
+      }
+      if (MODE === 'closeask' || MODE === 'closeaskui') {
+        setTimeout(() => {
+          const btns = Array.from(document.querySelectorAll('.doc-close-dialog .el-dialog__footer button'))
+          window.__closeDialog = {
+            has: !!document.querySelector('.doc-close-dialog'),
+            buttons: btns.map(b => b.textContent.trim())
+          }
+          if (MODE === 'closeask') {
+            const discard = btns.find(b => b.textContent.trim() === '不保存')
+            if (discard) discard.click()
+          }
+        }, 700)
+      }
+      if (MODE === 'quote') {
+        // 这些定时器本身已在 mounted 的 400ms 外层里，实际触发点是 1200 / 1400
+        setTimeout(() => {
+          const btn = document.querySelector('.doc-quote-btn')
+          if (btn) btn.click()
+        }, 800)
+        setTimeout(() => {
+          const ta = document.querySelector('.doc-chat-input textarea')
+          window.__quoteInput = ta ? ta.value : ''
+          const send = document.querySelector('.doc-chat-actions button:last-child')
+          if (send) send.click()
+        }, 1000)
+      }
+      if (MODE === 'chat') {
+        setTimeout(() => {
+          p.chatOpen = true
+          setTimeout(() => {
+            const c = p.$refs.chat
+            if (c) { c.input = '把第三节改成三步清单'; c.send() }
+          }, 250)
+        }, 450)
+      }
+      if (MODE === 'snap') {
+        setTimeout(async () => {
+          await p.snapshot('open')
+          await p.snapshot('ai-rewrite')
+          p.doc.text = '# 部署手册（改写版）\n\n1. 准备\n2. 部署'
+          await p.snapshot('before-restore')
+          p.openSnapshots()
+        }, 500)
+      }
+      if (MODE === 'snap') {
+    const dlg = document.querySelector('.doc-snap-dialog')
+    const rows = document.querySelectorAll('.doc-snap-item')
+    if (!dlg) fails.push('版本弹框没渲染')
+    if (rows.length < 3) fails.push('快照条目 ' + rows.length + '（期望 ≥3）')
+  }
+
+  if (MODE === 'ai') {
+        setTimeout(() => {
+          p.aiText = AI_TEXT
+          p.aiDone = true
+          p.aiOpen = true
+        }, 500)
+      }
+    }, 400)
+  }
+})
+app.use(ElementPlus)
+for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp)
+app.mount('#app')
+
+const num = (el, p) => el ? Math.round(el.getBoundingClientRect()[p]) : -1
+setTimeout(() => {
+  const panel = document.querySelector('.tool-panel')
+  const docx = document.querySelector('.doc-docx')
+  const md = document.querySelector('.doc-md')
+  const text = document.querySelector('.doc-text')
+  const table = document.querySelector('.doc-table')
+  const aiBody = document.querySelector('.doc-ai-body')
+  const aiBar = document.querySelector('.doc-ai-bar input')
+  const aiStatus = document.querySelector('.doc-ai-status')
+
+  const fails = []
+  if (!panel || num(panel, 'height') < 300) fails.push('面板高度不足 ' + num(panel, 'height'))
+
+  if (MODE === 'docx') {
+    if (!docx) fails.push('docx 容器没渲染')
+    else {
+      if (!docx.querySelector('h1')) fails.push('标题没渲染')
+      if (!docx.querySelector('strong')) fails.push('加粗没渲染')
+      if (docx.querySelectorAll('table tr').length !== 3) fails.push('表格行数不对')
+      if (!docx.querySelector('img.docx-img')) fails.push('图片没渲染')
+      if (!docx.querySelector('li')) fails.push('列表没渲染')
+    }
+  } else if (MODE === 'md' || MODE === 'ai') {
+    if (!md) fails.push('markdown 容器没渲染')
+    else {
+      if (!md.querySelector('h1') || !md.querySelector('h2')) fails.push('md 标题没渲染')
+      if (!md.querySelector('table')) fails.push('md 表格没渲染')
+      if (!md.querySelector('blockquote')) fails.push('md 引用没渲染')
+      if (!md.querySelector('.md-code')) fails.push('围栏代码块没渲染')
+    }
+    // 只打开、没改：不应产生任何草稿临时文件
+    if (window.__draftPosts) fails.push('未编辑却写了 ' + window.__draftPosts + ' 次草稿')
+  } else if (MODE === 'chat') {
+    const chat = document.querySelector('.doc-chat')
+    if (!chat) fails.push('对话面板没渲染')
+    else {
+      const cw = num(chat, 'width')
+      // 宽屏 380，窄屏（≤1200）320
+      if (cw !== 380 && cw !== 320) fails.push('面板宽度 ' + cw)
+    }
+    if (!document.querySelector('.doc-chat-item.is-user')) fails.push('没有用户消息')
+    if (!document.querySelector('.doc-chat-apply')) fails.push('没能拆出改写块（md-replace）')
+    const main = document.querySelector('.doc-main')
+    if (!main || num(main, 'width') < 500) fails.push('正文列被挤到 ' + num(main, 'width'))
+  } else if (MODE === 'text') {
+    if (!text) fails.push('纯文本容器没渲染')
+    else if (text.textContent.indexOf('ERROR disk full') < 0) fails.push('纯文本内容不对')
+    if (!document.querySelector('.doc-preview-hl .hl-err')) fails.push('预览态日志没高亮')
+    if (MODE === 'text' && !document.querySelector('.doc-warn')) fails.push('编码提示没显示')
+  } else if (MODE === 'styles') {
+    const ed = document.querySelector('.doc-editor')
+    const gut = document.querySelector('.doc-gutter')
+    if (!ed) fails.push('编辑器容器没渲染')
+    if (!gut) fails.push('行号栏没渲染')
+    else if (gut.textContent.trim() !== '1\n2\n3') fails.push('行号不对：' + JSON.stringify(gut.textContent))
+    if (!document.querySelector('.doc-editor .doc-edit.is-overlay')) fails.push('编辑文本域没有叠层模式')
+    if (!document.querySelector('.doc-hl .hl-err')) fails.push('日志 ERROR 没高亮')
+    if (!document.querySelector('.doc-hl .hl-ts')) fails.push('日志时间戳没高亮')
+  } else if (MODE === 'quotebtn') {
+    // 引用按钮要是短语，且位于选区左侧
+    const btn = document.querySelector('.doc-quote-btn')
+    if (!btn) fails.push('选区后没有引用按钮')
+    else {
+      if (btn.textContent.trim() !== '引用') fails.push('按钮文案不是短语：' + btn.textContent.trim())
+      const p = window.__page
+      const main = document.querySelector('.doc-main')
+      if (!p || !p.selectionQuote) fails.push('没有生成选区引用')
+      else if (p.selectionQuote.label !== '@第3-5行') fails.push('引用短语不对：' + p.selectionQuote.label)
+      if (!p || !p.quoteBtnPos) fails.push('没算出按钮位置')
+      else if (main) {
+        const b = btn.getBoundingClientRect(), m = main.getBoundingClientRect()
+        if (b.right > m.left + p.quoteBtnPos.x) fails.push('按钮不在选区左侧')
+        if (b.left < m.left - 1) fails.push('按钮超出左边界')
+      }
+    }
+  } else if (MODE === 'closeaskui') {
+    const d = window.__closeDialog || {}
+    if (!d.has) fails.push('关闭弹框没出现')
+    const btns = d.buttons || []
+    ;['取消', '不保存', '保存'].forEach(x => {
+      if (btns.indexOf(x) < 0) fails.push('关闭弹框缺按钮：' + x)
+    })
+    const p = window.__page
+    if (!p || p.tabs.length !== 1) fails.push('未选择前标签不应被删')
+    if (p && !p.closeAskOpen) fails.push('弹框没保持打开')
+    if (window.__snapDeletes || window.__draftDeletes) fails.push('未选择前不应删除草稿或快照')
+  } else if (MODE === 'closeask') {
+    const d = window.__closeDialog || {}
+    if (!d.has) fails.push('关闭弹框没出现')
+    const btns = d.buttons || []
+    ;['取消', '不保存', '保存'].forEach(x => {
+      if (btns.indexOf(x) < 0) fails.push('关闭弹框缺按钮：' + x)
+    })
+    const p = window.__page
+    if (!p) fails.push('页面实例缺失')
+    else {
+      if (p.tabs.length !== 0) fails.push('选「不保存」后标签没关闭：' + p.tabs.length)
+      if (p.closeAskOpen) fails.push('关闭弹框没收起')
+      if (!window.__snapDeletes) fails.push('「不保存」没有删除快照')
+      if (!window.__draftDeletes) fails.push('「不保存」没有删除草稿')
+      if (!document.querySelector('.doc-empty')) fails.push('关闭后没有回到空态')
+    }
+  } else if (MODE === 'quote') {
+    // 输入框只留短语；完整行号上下文应在发送时进入 prompt，不占输入框
+    const val = window.__quoteInput || ''
+    if (!val) fails.push('引用短语没进对话输入框')
+    else {
+      if (val.indexOf('@第3-5行') < 0) fails.push('输入框缺引用短语：' + JSON.stringify(val))
+      if (val.indexOf('【引用') >= 0) fails.push('输入框仍塞了完整引用内容')
+    }
+    const sent = window.__lastChat
+    if (!sent) fails.push('引用后没有发出对话请求')
+    else {
+      const prompt = sent.prompt || ''
+      if (prompt.indexOf('【引用：部署手册.md · 第 3-5 行】') < 0) fails.push('隐藏上下文缺引用头')
+      if (prompt.indexOf('3 | infra-ops') < 0) fails.push('隐藏上下文缺第 3 行')
+      if (prompt.indexOf('5 | ## 前置条件') < 0) fails.push('隐藏上下文缺第 5 行')
+      if (prompt.indexOf('不要带行号') < 0) fails.push('隐藏上下文缺行号说明')
+      if (prompt.indexOf('@第3-5行') < 0) fails.push('prompt 缺用户可见的引用短语')
+    }
+    const bubble = document.querySelector('.doc-chat-item.is-user .doc-chat-text')
+    if (!bubble || bubble.textContent.indexOf('@第3-5行') < 0) fails.push('对话气泡没显示引用短语')
+    if (bubble && bubble.textContent.indexOf('【引用') >= 0) fails.push('对话气泡塞了完整引用内容')
+    if (document.querySelector('.doc-quote-btn')) fails.push('引用后按钮没消失')
+  } else if (MODE === 'xlsx') {
+    if (!table) fails.push('xlsx 表格没渲染')
+    else {
+      if (document.querySelectorAll('.doc-table tbody tr').length !== SHEET_ROWS.length) fails.push('行数不对')
+      const first = table.querySelector('td')
+      if (!first || first.getAttribute('colspan') !== '3') fails.push('合并单元格 colspan 没生效')
+      if (document.querySelectorAll('.doc-table td').length !== 22) fails.push('td 数量不对')
+    }
+  } else if (MODE === 'tabs') {
+    const tabEls = document.querySelectorAll('.doc-tab')
+    if (tabEls.length !== 4) fails.push('标签数 ' + tabEls.length + '（期望 4）')
+    if (!document.querySelector('.doc-tab.active')) fails.push('没有激活标签')
+    if (!document.querySelector('.doc-tab.dirty .doc-tab-dot')) fails.push('脏标记没显示')
+    if (!document.querySelector('.doc-tab-add')) fails.push('缺少「+ 新建」按钮')
+    if (!document.querySelector('#docs-drop[data-file-drop-target]')) fails.push('缺少拖拽投放目标')
+    if (!document.querySelector('.doc-edit')) fails.push('新建文档没有进入编辑态')
+    if (!document.querySelector('.doc-editor')) fails.push('编辑器容器没渲染')
+    const gut = document.querySelector('.doc-gutter')
+    if (!gut) fails.push('行号栏没渲染')
+    else if (gut.textContent.trim() !== '1\n2') fails.push('行号不对：' + JSON.stringify(gut.textContent))
+    if (!document.querySelector('.doc-hl .hl-md-h')) fails.push('Markdown 标题没高亮')
+    if (!document.querySelector('.doc-hl .hl-md-bold')) fails.push('Markdown 粗体没高亮')
+    const nameInput = document.querySelector('.doc-name-input input')
+    if (!nameInput) fails.push('缺少文件名输入框')
+    else if (nameInput.value !== '未命名-2.md') fails.push('类型切换没同步后缀：' + nameInput.value)
+    if (!document.querySelector('.doc-type-select')) fails.push('缺少类型选择器')
+    const names = Array.from(tabEls).map(el => el.textContent.trim())
+    if (!names.some(n => n.indexOf('未命名-') >= 0)) fails.push('未命名标签名不对：' + names.join(','))
+  } else if (MODE === 'restore') {
+    const tabEls = document.querySelectorAll('.doc-tab')
+    if (tabEls.length !== 2) fails.push('恢复标签数 ' + tabEls.length + '（期望 2）')
+    if (document.querySelectorAll('.doc-tab.dirty').length !== 2) fails.push('恢复后没有全部标记未保存')
+    const p = window.__page
+    if (!p || !p.doc || p.doc.text.indexOf('草稿内容') < 0) fails.push('草稿内容没恢复')
+    if (!p || !p.dirty) fails.push('恢复后没有标记未保存')
+    if (!document.querySelector('.doc-edit')) fails.push('恢复后没有进入编辑态')
+    if (window.__draftPosts) fails.push('刚恢复就重复写草稿 ' + window.__draftPosts + ' 次')
+  }
+
+  if (MODE === 'snap') {
+    const dlg = document.querySelector('.doc-snap-dialog')
+    const rows = document.querySelectorAll('.doc-snap-item')
+    if (!dlg) fails.push('版本弹框没渲染')
+    if (rows.length < 3) fails.push('快照条目 ' + rows.length + '（期望 ≥3）')
+  }
+
+  if (MODE === 'ai') {
+    if (!aiBody) fails.push('AI 弹框没渲染')
+    else {
+      if (num(aiBody, 'height') < 300) fails.push('AI 正文高度 ' + num(aiBody, 'height'))
+      if (!aiBody.querySelector('h2')) fails.push('AI 报告标题没渲染')
+      if (!aiBody.querySelector('table')) fails.push('AI 报告表格没渲染')
+    }
+    if (!aiBar) fails.push('缺少关注点输入框')
+    if (!aiStatus || aiStatus.textContent.indexOf('分析完成') < 0) fails.push('缺少「分析完成」状态')
+  }
+
+  if (MODE === 'chat') {
+    // 重发：按钮必须在，且点了要真的重新发起请求（消息仍是 1 问 1 答）
+    const rb = document.querySelector('.doc-chat-resend')
+    if (!rb) fails.push('用户消息缺少重发按钮')
+    else {
+      const c = window.__page && window.__page.$refs.chat
+      const before = c ? c.msgs.length : -1
+      if (c) c.resend(0)
+      const after = c ? c.msgs.length : -1
+      if (!c || !c.busy) fails.push('点击重发后没有重新发起请求（busy=' + (c && c.busy) + '）')
+      if (c && after !== 2) fails.push('重发后消息数 ' + after + '（before=' + before + '，期望 2）')
+    }
+    const btn = document.querySelector('.doc-chat-apply button')
+    if (btn) {
+      btn.click()
+      const p = window.__page
+      setTimeout(() => {
+        if (!p.doc.text || p.doc.text.indexOf('精简版') < 0) fails.push('应用后正文没变')
+        if (!p.editing) fails.push('应用后没有进入编辑态')
+        if (!p.dirty) fails.push('应用后没有标记未保存')
+        if (p.snapCount !== 1) fails.push('快照数 ' + p.snapCount + '（期望 1：AI 改写前）')
+        render(fails)
+      }, 400)
+      return
+    }
+  }
+  render(fails)
+
+  function render(fails) {
+  document.getElementById('out').textContent =
+    'mode=' + MODE + '  viewport=' + window.innerWidth + 'x' + window.innerHeight +
+    '  panel=' + num(panel, 'height') + 'px  aiBody=' + num(aiBody, 'height') + 'px\n' +
+    'docx=' + (docx ? 'y' : 'n') + '  md=' + (md ? 'y' : 'n') + '  text=' + (text ? 'y' : 'n') +
+    '  editEls=' + document.querySelectorAll('.doc-edit').length +
+    '  mdEls=' + document.querySelectorAll('.doc-md').length +
+    '  editing=' + (window.__page ? window.__page.editing : 'n/a') +
+    '  tabs=' + document.querySelectorAll('.doc-tab').length +
+    '  tableRows=' + document.querySelectorAll('.doc-table tbody tr').length +
+    '\n' + (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：渲染符合预期')
+  }
+}, 1800)
+  </script>
+</body>
+</html>

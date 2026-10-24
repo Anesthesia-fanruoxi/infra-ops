@@ -123,6 +123,11 @@ func resolveAction(fullPath, method string) string {
 	if !strings.HasPrefix(fullPath, "/api/") {
 		return ""
 	}
+	// 文档草稿是编辑过程的自动副产物（输入防抖落盘），不是用户发起的业务写操作；
+	// 记进审计只会按输入节奏刷屏，把真正要追溯的操作淹掉。
+	if fullPath == "/api/docs/drafts" {
+		return ""
+	}
 	return method + " " + strings.TrimPrefix(fullPath, "/api")
 }
 

@@ -54,6 +54,10 @@ const ICONS = {
   mysql: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>',
   redis: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
   metrics: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 12 7 12 10 5 14 19 17 12 21 12"/></svg>',
+  linuxpatch: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 11.5 11.2 13.7 15.5 9.4"/></svg>',
+  hostsec: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
+  containerscan: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="11" cy="11" r="3"/><line x1="13.2" y1="13.2" x2="15.6" y2="15.6"/></svg>',
+  docs: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="13" y2="13"/><line x1="8" y1="17" x2="11" y2="17"/></svg>',
   settings: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>'
 }
 
@@ -72,6 +76,10 @@ const routes = {
   mysql: { title: 'MySQL', sub: '库表浏览 · SQL 查询 · 结果导出' },
   redis: { title: 'Redis', sub: 'Key 浏览 · 结尾模糊匹配 · 值预览' },
   metrics: { title: '监控查询', sub: 'PromQL 查询 · AI 生成与解读 · 趋势绘图' },
+  linuxpatch: { title: '漏洞修复', sub: 'RHEL 系 / Debian / Ubuntu 安全更新扫描 · 修复计划表与执行（需重启默认拦截；不删除不重启）' },
+  hostsec: { title: '主机安全', sub: 'Rocky 只读体检 · 审计设施 / 登录爆破 / 提权路径 / 异常账户 / 命令历史 · AI 解读（AI 不接触主机）' },
+  containerscan: { title: '镜像漏洞', sub: 'Registry 镜像静态扫描 · OS 包 CVE · 修复版本与可修复判定（只读，不改动镜像）' },
+  docs: { title: '文档速览', sub: '多标签打开 docx / xlsx / pdf / md / txt · 可拖入文件 · 新建文档 · 改过才留草稿' },
   settings: { title: '设置', sub: 'AI 接入 · 系统信息 · 数据表' }
 }
 // 页面 id → 标题的映射对全局开放：统一 AI 调用记录组件（ai_records.js）按 menu
@@ -168,9 +176,13 @@ app.component('app-layout', {
       <div class="nav-item" :class="{active:currentPage==='registry'}" @click="$emit('nav','registry')"><span class="nav-icon">` + ICONS.registry + `</span>镜像仓库</div>
       <div class="nav-item" :class="{active:currentPage==='es'}" @click="$emit('nav','es')"><span class="nav-icon">` + ICONS.es + `</span>Elasticsearch</div>
       <div class="nav-item" :class="{active:currentPage==='sftp'}" @click="$emit('nav','sftp')"><span class="nav-icon">` + ICONS.sftp + `</span>SFTP</div>
+      <div class="nav-item" :class="{active:currentPage==='docs'}" @click="$emit('nav','docs')"><span class="nav-icon">` + ICONS.docs + `</span>文档速览</div>
       <div class="nav-item" :class="{active:currentPage==='mysql'}" @click="$emit('nav','mysql')"><span class="nav-icon">` + ICONS.mysql + `</span>MySQL</div>
       <div class="nav-item" :class="{active:currentPage==='redis'}" @click="$emit('nav','redis')"><span class="nav-icon">` + ICONS.redis + `</span>Redis</div>
       <div class="nav-item" :class="{active:currentPage==='metrics'}" @click="$emit('nav','metrics')"><span class="nav-icon">` + ICONS.metrics + `</span>监控查询</div>
+      <div class="nav-item" :class="{active:currentPage==='linuxpatch'}" @click="$emit('nav','linuxpatch')"><span class="nav-icon">` + ICONS.linuxpatch + `</span>漏洞修复</div>
+      <div class="nav-item" :class="{active:currentPage==='hostsec'}" @click="$emit('nav','hostsec')"><span class="nav-icon">` + ICONS.hostsec + `</span>主机安全</div>
+      <div class="nav-item" :class="{active:currentPage==='containerscan'}" @click="$emit('nav','containerscan')"><span class="nav-icon">` + ICONS.containerscan + `</span>镜像漏洞</div>
       <div class="nav-group">安全审计</div>
       <div class="nav-item" :class="{active:currentPage==='credentials'}" @click="$emit('nav','credentials')"><span class="nav-icon">` + ICONS.credentials + `</span>凭据管理</div>
       <div class="nav-item" :class="{active:currentPage==='audit'}" @click="$emit('nav','audit')"><span class="nav-icon">` + ICONS.audit + `</span>审计日志</div>
@@ -247,6 +259,14 @@ app.component('page-mysql', window.MySQLPage)
 app.component('page-redis', window.RedisPage)
 // 监控查询：图表 / AI 面板由 MetricsPage 自行引用（metrics.js 内部已完成注册依赖）
 app.component('page-metrics', window.MetricsPage)
+// 漏洞修复：单文件页面，无子组件
+app.component('page-linuxpatch', window.LinuxPatchPage)
+// 主机安全审计：单文件页面，无子组件
+app.component('page-hostsec', window.HostsecPage)
+// 容器镜像漏洞扫描：详情组件由页面在 components 里引用
+app.component('page-containerscan', window.ContainerScanPage)
+// 文档速览：单文件页面（docx/xlsx/pdf 渲染都在内部）
+app.component('page-docs', window.DocsPage)
 // 设置：三张卡片同样是子组件，由 SettingsPage 自行引用
 app.component('page-settings', window.SettingsPage)
 

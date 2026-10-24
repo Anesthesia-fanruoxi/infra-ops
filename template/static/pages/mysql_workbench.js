@@ -43,15 +43,27 @@ window.MySQLWorkbench = {
           <span class="mysql-mode-hint" :class="writeMode ? 'is-write' : 'is-read'">{{ modeHint }}</span>
         </span>
         <span class="mysql-spacer"></span>
+        <!-- 选中执行：有选中段时按钮文案与旁边提示一起变，避免「以为跑了整段」。
+             提示只留「已选 N 行」——「只执行选中」由按钮文案说，两处都写会把工具栏撑长 -->
+        <span v-if="hasSelection" class="mysql-sel-tip"
+          :title="'编辑器里选中了 ' + selLines + ' 行，本次只执行这一段'">已选 {{ selLines }} 行</span>
         <el-button text :disabled="running" @click="openImport"><el-icon style="margin-right:4px"><Upload /></el-icon>导入</el-button>
         <el-button text :disabled="running || !sql.trim()" @click="openExport"><el-icon style="margin-right:4px"><Download /></el-icon>导出</el-button>
         <!-- 执行中才出现：慢 SQL 不想等了直接中断，不用等后端超时 -->
         <el-button v-if="running" text type="danger" :loading="canceling" @click="cancelSql()">取消</el-button>
-        <el-button type="primary" :loading="running" @click="runSql(false)">执行<span class="mysql-kbd">Ctrl+Enter</span></el-button>
+        <!-- mousedown.prevent：点执行时别把焦点从编辑器抢走，否则选区高亮消失，看起来像「选中丢了」 -->
+        <el-button type="primary" :loading="running" @mousedown.prevent @click="runSql(false)">{{ runLabel }}<span class="mysql-kbd">Ctrl+Enter</span></el-button>
       </div>
-      <textarea class="mysql-editor" v-model="sql" spellcheck="false"
+      <textarea ref="editor" class="mysql-editor" v-model="sql" spellcheck="false"
+        :style="editorStyle"
         @keydown.ctrl.enter.prevent="runSql(false)"
-        placeholder="输入 SQL，Ctrl + Enter 执行；点左侧表名看表详情，表详情里再点「查询数据」取数"></textarea>
+        @select="syncSelection"
+        placeholder="输入 SQL，Ctrl + Enter 执行；选中一段则只执行选中那段；点左侧表名看表详情"></textarea>
+      <!-- 高度拖拽条：原生右下角手柄换到输入框底边这一条（hover/拖动变蓝），
+           上下拖动改编辑器高度，两端各留 10%（见 editorLimits） -->
+      <div class="mysql-splitter" :class="{ 'is-dragging': resizing }"
+        title="拖动调整编辑器高度（结果区与编辑器各至少留 10%）"
+        @mousedown="startResize"></div>
 
       <div class="mysql-tabs">
         <button type="button" class="mysql-tab" :class="{active: tab==='data'}" @click="tab='data'">结果</button>
@@ -79,7 +91,8 @@ window.MySQLWorkbench = {
 
   <!-- 导出 / 导入：都以编辑器里的 SQL 与当前库为上下文，故由工作台持有；
        exportTable 非空 = 整表转储模式（表详情的「转储」入口） -->
-  <mysql-export v-if="exportOpen" :conn-id="conn.id" :sql="sql" :schema="schema" :table="exportTable"
+  <!-- 导出：传入的 SQL 与「执行」同口径（有选中就是选中那段），对话框里有预览 -->
+  <mysql-export v-if="exportOpen" :conn-id="conn.id" :sql="exportSQL" :schema="schema" :table="exportTable"
     @close="exportOpen=false" />
   <mysql-import v-if="importOpen" :conn-id="conn.id" :schema="schema"
     @close="importOpen=false" />
@@ -105,7 +118,21 @@ window.MySQLWorkbench = {
       exportOpen: false,
       // 非空 = 整表转储模式（来自表详情的「转储」按钮）；查询导出时保持为空
       exportTable: '',
-      importOpen: false
+      // 查询导出实际发给后端的 SQL：与「执行」同口径（有选中就是选中那段）
+      exportSQL: '',
+      importOpen: false,
+      // 编辑器选区（选中执行）：只用来驱动按钮文案与「已选 N 行」提示；
+      // 真正取待执行文本时直接读 textarea 现状（见 pickRunText），不依赖这里是否及时同步
+      selStart: 0,
+      selEnd: 0,
+      // document 级 selectionchange 回调（非响应式，mounted 装 / beforeUnmount 卸）
+      onSelChange: null,
+      // 编辑器高度（px）：0 = 还没拖过，沿用 CSS 默认；拖动条改这个值并记到 localStorage
+      editorHeight: 0,
+      // 拖动中：只用于条的按下态样式与 mouseup 收尾
+      resizing: false,
+      resizeStartY: 0,
+      resizeStartH: 0
     }
   },
   computed: {
@@ -116,10 +143,135 @@ window.MySQLWorkbench = {
     },
     modeHint() {
       return this.writeMode ? '可写 · 写语句执行前仍需确认' : '只读 · 写语句需逐条确认放行'
-    }
+    },
+    // 有效选中段：纯空白按「没选」处理（拖到尾部的空行不该把执行范围变成空白）
+    selText() {
+      const s = this.selStart
+      const e = this.selEnd
+      if (!(e > s) || s >= this.sql.length) return ''
+      const seg = this.sql.slice(s, e)
+      return seg.trim() ? seg : ''
+    },
+    hasSelection() { return !!this.selText },
+    selLines() { return this.hasSelection ? this.selText.split('\n').length : 0 },
+    // 执行按钮文案（必须是 computed：模板裸引用的成员落在 methods 里会渲染成函数对象）
+    runLabel() { return this.hasSelection ? '执行选中' : '执行' },
+    // 拖过之后才写死高度，没拖过就沿用 CSS 默认（窗口变大时能跟着长）
+    editorStyle() { return this.editorHeight ? { height: this.editorHeight + 'px' } : null }
   },
-  mounted() { this.loadMode() },
+  mounted() {
+    this.loadMode()
+    this.restoreEditorHeight()
+    // 窗口尺寸变了，旧的像素高度可能越界（顶掉结果区），夹回范围
+    window.addEventListener('resize', this.onWindowResize)
+    // textarea 的选区变化没有单一可靠事件：拖选只有 mouseup、键盘只有 keyup、
+    // 双击选词 / 右键全选只发 select。统一在 document 上兜，且只在焦点还在编辑器时记账
+    // （点了别处不该让「已选 N 行」继续挂着）。
+    this.onSelChange = () => {
+      const el = this.$refs.editor
+      if (el && document.activeElement === el) this.syncSelection()
+    }
+    document.addEventListener('selectionchange', this.onSelChange)
+  },
+  beforeUnmount() {
+    if (this.onSelChange) document.removeEventListener('selectionchange', this.onSelChange)
+    this.onSelChange = null
+    window.removeEventListener('resize', this.onWindowResize)
+    // 拖到一半切走连接：把全局光标锁与监听一起收掉，别让整页卡在 row-resize
+    this.endResize()
+  },
   methods: {
+    // 同步编辑器选区到 data（只驱动 UI：按钮文案、已选行数提示）
+    syncSelection() {
+      const el = this.$refs.editor
+      if (!el) return
+      const s = el.selectionStart || 0
+      const e = el.selectionEnd || 0
+      if (s !== this.selStart || e !== this.selEnd) { this.selStart = s; this.selEnd = e }
+    },
+    // 待执行 / 待导出的 SQL：选中段优先，没选（或只选了空白）才用全文。
+    // 直接读 textarea 现状而不是 data 里的选区：拖选完立刻 Ctrl+Enter / 点执行时，
+    // selectionchange 未必已经把选区同步进 data，按 data 判断会静默退回执行全文。
+    pickRunText() {
+      const el = this.$refs.editor
+      // el.value !== this.sql 说明 v-model 还没把新内容刷进 DOM（例如「查询数据」刚改写
+      // 完 sql 就地执行），此时 DOM 里的选区属于旧文本，切片会取到风马牛不相及的一段。
+      if (el && el.value === this.sql) {
+        const s = el.selectionStart || 0
+        const e = el.selectionEnd || 0
+        if (e > s) {
+          const seg = String(el.value || '').slice(s, e)
+          if (seg.trim()) return seg
+        }
+      }
+      return this.sql
+    },
+    // 编辑器内容被整体改写（取数 / AI 追加替换）后选区索引会失效，清掉免得提示与实际不符
+    resetSelection() {
+      this.selStart = 0
+      this.selEnd = 0
+    },
+    // ---- 编辑器高度拖拽（横条在输入框底边，两端各留容器高度的 10%）----
+    // 上下限：往下拖最多把结果区压到 10%，往上拖最多把编辑器压到 10%。
+    // 固定件（工具栏 / 拖条 / 页签）要先扣掉，否则那 10% 会被它们吃掉。
+    editorLimits() {
+      const q = (sel) => this.$el.querySelector(sel)
+      const main = q('.mysql-main')
+      const total = (main && main.clientHeight) || 0
+      if (!total) return { min: 72, max: 420 }
+      const bar = q('.mysql-editor-bar')
+      const split = q('.mysql-splitter')
+      const tabs = q('.mysql-main > .mysql-tabs')
+      const fixed = (bar ? bar.offsetHeight + 8 : 36)
+        + (split ? split.offsetHeight : 10)
+        + (tabs ? tabs.offsetHeight + 8 : 42)
+      // 10% 是用户口径；48px 只是极端矮窗口时的兜底（约 1.5 行，再小就没法编辑了）
+      const min = Math.max(48, Math.round(total * 0.10))
+      // 编辑器上限 = 容器 90% 再扣掉固定件，剩下的正好够结果区占 10%
+      const max = Math.max(min, Math.round(total * 0.90) - fixed)
+      return { min: min, max: max }
+    },
+    clampEditorHeight(h) {
+      const lim = this.editorLimits()
+      return Math.min(lim.max, Math.max(lim.min, Math.round(h)))
+    },
+    // 上次拖出来的高度：再进来就复原，不用每次都重拖
+    restoreEditorHeight() {
+      let saved = 0
+      try { saved = Number(localStorage.getItem('mysql-editor-h') || 0) } catch (e) { saved = 0 }
+      if (saved > 0) this.editorHeight = this.clampEditorHeight(saved)
+    },
+    onWindowResize() {
+      if (this.editorHeight) this.editorHeight = this.clampEditorHeight(this.editorHeight)
+    },
+    // 按住底边横条拖：按鼠标位移改高度（不按位移算会出现「拖了没动」的手感）
+    startResize(e) {
+      if (e.button !== 0) return
+      const ed = this.$refs.editor
+      if (!ed) return
+      this.resizing = true
+      this.resizeStartY = e.clientY
+      this.resizeStartH = ed.offsetHeight
+      // 拖动期间整页锁光标并禁选中：否则划过结果表格会选中文字、光标移到条外又变回箭头
+      document.body.classList.add('mysql-resizing')
+      document.addEventListener('mousemove', this.onResizeMove)
+      document.addEventListener('mouseup', this.endResize)
+      e.preventDefault()
+    },
+    onResizeMove(e) {
+      if (!this.resizing) return
+      const next = this.clampEditorHeight(this.resizeStartH + (e.clientY - this.resizeStartY))
+      if (next !== this.editorHeight) this.editorHeight = next
+    },
+    endResize() {
+      if (!this.resizing) return
+      this.resizing = false
+      document.body.classList.remove('mysql-resizing')
+      document.removeEventListener('mousemove', this.onResizeMove)
+      document.removeEventListener('mouseup', this.endResize)
+      // 记住这次的高度；隐身模式写不进去也不影响使用
+      try { localStorage.setItem('mysql-editor-h', String(this.editorHeight)) } catch (e) { /* 忽略 */ }
+    },
     // 取服务端记录的模式：刷新页面后仍是切换过的那个，而不是回落到默认值
     async loadMode() {
       try {
@@ -144,8 +296,11 @@ window.MySQLWorkbench = {
     reloadTree() {
       if (this.$refs.tree) this.$refs.tree.loadDbs()
     },
+    // 查询导出：与「执行」同口径 —— 选中一段就只导出这一段；对话框里有 SQL 预览可核对
     openExport() {
-      if (!this.sql.trim()) { ElMessage.warning('请先输入要导出的查询语句'); return }
+      const text = this.pickRunText()
+      if (!text.trim()) { ElMessage.warning('请先输入要导出的查询语句'); return }
+      this.exportSQL = text
       this.exportTable = ''
       this.exportOpen = true
     },
@@ -176,6 +331,7 @@ window.MySQLWorkbench = {
     queryCurrentTable() {
       if (!this.currentTable) return
       this.sql = 'SELECT * FROM ' + ident(this.schema) + '.' + ident(this.currentTable) + ' LIMIT 200'
+      this.resetSelection()
       this.tab = 'data'
       this.runSql(false)
     },
@@ -193,16 +349,22 @@ window.MySQLWorkbench = {
         const head = cur.slice(0, cur.length - this.lastAiSQL.length).replace(/\s+$/, '')
         this.sql = head ? head + '\n\n' + add : add
         this.lastAiSQL = add
+        // 编辑器被整体重写，浏览器会把光标与选区塌到末尾，旧的选区索引已失效
+        this.resetSelection()
         ElMessage.success('已用新版本替换上一次 AI 生成的语句')
         return
       }
       this.sql = cur ? cur + '\n\n' + add : add
       this.lastAiSQL = add
+      this.resetSelection()
       if (!(opts && opts.auto)) this.tab = 'data'
       ElMessage.success((cur ? '已追加到' : '已填入') + '编辑器，确认后点「执行」')
     },
-    async runSql(confirmed) {
-      const text = this.sql.trim()
+    // 执行：编辑器里有选中段就只执行这一段，否则执行全文。
+    // overrideText 是「第一次点执行时定下的那段」，确认弹窗放行后必须原样重发 ——
+    // 否则用户在弹窗期间改了选区或编辑器，跑的就是他没确认过的那一段。
+    async runSql(confirmed, overrideText) {
+      const text = String(overrideText != null ? overrideText : this.pickRunText()).trim()
       if (!text || this.running) return
       // 点执行即先切到结果页签并清掉上一次的展示：执行中 / 被确认框拦下 / 失败都不该残留旧记录
       this.tab = 'data'
@@ -236,7 +398,7 @@ window.MySQLWorkbench = {
       // 先回 need_confirm，用户确认后带 confirmed 重发；只读模式下的确认仅放行本次。
       if (r.data && r.data.need_confirm) {
         this.running = false
-        if (await this.confirmGate(r.data)) this.runSql(true)
+        if (await this.confirmGate(r.data)) this.runSql(true, text)
         return
       }
 
@@ -257,8 +419,26 @@ window.MySQLWorkbench = {
         if (r && r.code === 0 && r.data && !r.data.canceled) ElMessage.warning('当前没有正在执行的查询')
       } catch (e) { /* 拦截器已提示 */ } finally { this.canceling = false }
     },
-    // confirmGate 按服务端给出的分级选择弹窗强度与文案。
+    // confirmGate 确认弹窗：优先用服务端下发的 impact 做「动作 + 数据量」分析，
+    // 分析不可用（旧服务端 / 未启用）时退回简版文案。
     async confirmGate(d) {
+      const view = window.MySQLImpact ? window.MySQLImpact.build(d) : null
+      if (view) {
+        try {
+          await this.$confirm(view.html, view.title, {
+            type: view.type,
+            dangerouslyUseHTMLString: true,
+            customClass: 'mysql-imp-box',
+            confirmButtonText: '执行',
+            cancelButtonText: '取消'
+          })
+          return true
+        } catch (e) { return false }
+      }
+      return this.confirmGateSimple(d)
+    },
+    // 简版确认：只有「属于哪一类语句」与模式提示，无影响分析
+    async confirmGateSimple(d) {
       const label = d.sql_type + (d.statement_count > 1 ? ' · 共 ' + d.statement_count + ' 条语句' : '')
       const levels = {
         readonly: {

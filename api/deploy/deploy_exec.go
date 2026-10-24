@@ -89,7 +89,7 @@ func DialHost(hostRepo *repo.HostRepo, credRepo *repo.CredentialRepo, cryptoS *i
 	return client, host, nil
 }
 
-// runRemoteScript 在连接上执行脚本：合并输出落缓冲（上限 64KB），
+// runRemoteScript 在连接上执行脚本：合并输出落缓冲（上限 outputLimit，超出截断并留提示），
 // 同时按 ~400ms 节流把增量输出回调给 onLog（SSE 实时日志），超时 600s。
 func runRemoteScript(client *ssh.Client, script string, onLog func(string)) (string, error) {
 	session, err := client.NewSession()
@@ -146,13 +146,17 @@ func (w *streamTee) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.all.Write(p)
-	// 待发送区将溢出时先同步冲刷一次，保证输出顺序
-	if len(w.pending)+len(p) > 16<<10 && len(w.pending) > 0 && w.onLog != nil {
+	// 没有订阅者：不攒增量，直接全量落快照。
+	// 关键：绝不能往调用方（x/crypto 的 io.Copy）返回短写 —— 那会变成 ssh 层的
+	// "short write" 错误把整次执行判失败（漏洞扫描这类无 onLog 的调用就踩过）。
+	if w.onLog == nil {
+		return len(p), nil
+	}
+	// 待发送区将溢出时先同步冲刷一次，保证输出顺序；本次数据再全额追加，
+	// 不做截断（截断同样会构成短写）。
+	if len(w.pending)+len(p) > 16<<10 && len(w.pending) > 0 {
 		w.onLog(string(w.pending))
 		w.pending = nil
-	}
-	if remain := (16 << 10) - len(w.pending); len(p) > remain {
-		p = p[:remain]
 	}
 	w.pending = append(w.pending, p...)
 	return len(p), nil
@@ -176,17 +180,29 @@ func (w *streamTee) Snapshot() string {
 	return w.all.String()
 }
 
-// limitedBuffer 带写入上限的缓冲，防止超长输出撑爆内存。
-type limitedBuffer struct{ b []byte }
+// limitedBuffer 带写入上限的缓冲，防止超长输出撑爆内存；截断时在末尾留提示
+// （静默截断会让「数据只剩一半」看起来像解析问题，排查代价大）。
+type limitedBuffer struct {
+	b         []byte
+	truncated bool
+}
 
 func (w *limitedBuffer) Write(p []byte) (int, error) {
 	if remain := outputLimit - len(w.b); remain > 0 {
 		if len(p) > remain {
 			p = p[:remain]
+			w.truncated = true
 		}
 		w.b = append(w.b, p...)
+	} else if len(p) > 0 {
+		w.truncated = true
 	}
 	return len(p), nil
 }
 
-func (w *limitedBuffer) String() string { return string(w.b) }
+func (w *limitedBuffer) String() string {
+	if w.truncated {
+		return string(w.b) + "\n...(输出超出上限，已截断)"
+	}
+	return string(w.b)
+}

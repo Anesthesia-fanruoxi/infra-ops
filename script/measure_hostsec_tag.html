@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>measure · 主机安全标签筛选</title>
+  <link rel="stylesheet" href="../template/static/vendor/element-plus.css">
+  <link rel="stylesheet" href="../template/static/style.css">
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { background: #F4F6FA; }
+    #app { height: 100%; display: flex; flex-direction: column; }
+    #app > .content { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 16px 20px; box-sizing: border-box; }
+    #app > .content > .page-fade { flex: 1; min-height: 0; }
+    #out {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 999999;
+      margin: 0; padding: 8px 12px; background: #111827; color: #A7F3D0;
+      font: 12.5px/1.5 Consolas, Menlo, monospace; white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <pre id="out">pending</pre>
+
+  <script src="../template/static/vendor/vue.global.prod.js"></script>
+  <script src="../template/static/vendor/element-plus.min.js"></script>
+  <script src="../template/static/vendor/element-plus-icons-vue.min.js"></script>
+  <script src="../template/static/vendor/element-plus-zh-cn.min.js"></script>
+  <script src="../template/static/markdown.js"></script>
+  <script src="../template/static/pages/hostsec.js"></script>
+
+  <script>
+const MODE = new URLSearchParams(location.search).get('mode') || 'all'
+
+// 5 台主机 / 4 种标签状态：web×2、db×1、数据库×1、空×1
+const HOSTS = [
+  { id: 1, name: 'web-01', ip: '10.0.0.1', tag: 'web', status: 'online', info_json: '{"os":"Rocky 9.4"}' },
+  { id: 2, name: 'web-02', ip: '10.0.0.2', tag: 'web', status: 'online', info_json: '{"os":"Alibaba Cloud Linux 3"}' },
+  { id: 3, name: 'db-01', ip: '10.0.0.3', tag: 'db', status: 'offline', info_json: '{}' },
+  { id: 4, name: 'cache-01', ip: '10.0.0.4', tag: '数据库', status: 'online', info_json: '{}' },
+  { id: 5, name: 'tmp-01', ip: '10.0.0.5', tag: '', status: 'unverified', info_json: '{}' }
+]
+
+window.api = {
+  get(url) {
+    if (url === '/hosts') return Promise.resolve({ code: 0, data: { list: HOSTS, total: HOSTS.length } })
+    return Promise.resolve({ code: 0, data: { list: [], total: 0 } })
+  },
+  post() { return Promise.resolve({ code: 0, data: {} }) }
+}
+
+const app = Vue.createApp({
+  template: '<div class="content"><div class="page-fade"><hostsec-page ref="page" /></div></div>',
+  components: { 'hostsec-page': window.HostsecPage },
+  mounted() {
+    setTimeout(() => {
+      const p = this.$refs.page
+      if (!p) return
+      window.__page = p
+      if (MODE === 'web') p.tagFilter = ['web']
+      if (MODE === 'none') p.tagFilter = ['__none__']
+      if (MODE === 'multi') p.tagFilter = ['web', 'db']
+    }, 400)
+  }
+})
+app.use(ElementPlus)
+app.mount('#app')
+
+const num = (el, p) => el ? Math.round(el.getBoundingClientRect()[p]) : -1
+setTimeout(() => {
+  const p = window.__page
+  const sel = document.querySelector('.hs-tag-filter')
+  const rows = document.querySelectorAll('.hosts-table tbody tr')
+  const fails = []
+
+  if (!sel) fails.push('标签筛选下拉没渲染')
+  if (!p) fails.push('页面没挂载')
+  else {
+    const opts = p.tagOptions.map(o => o.label)
+    // 期望 4 项：web(2) / db(1) / 数据库(1) / 未打标签(1)，空标签排最后
+    if (p.tagOptions.length !== 4) fails.push('选项数 ' + p.tagOptions.length + '（期望 4）：' + opts.join('|'))
+    if (p.tagOptions[p.tagOptions.length - 1].value !== '__none__') fails.push('「未打标签」应排在最后')
+    for (const want of ['web（2）', 'db（1）', '数据库（1）', '未打标签（1）']) {
+      if (opts.indexOf(want) < 0) fails.push('缺选项 ' + want + '：' + opts.join('|'))
+    }
+    const expect = { all: 5, web: 2, none: 1, multi: 3 }[MODE]
+    if (p.filteredHosts.length !== expect) {
+      fails.push('筛选结果 ' + p.filteredHosts.length + '（期望 ' + expect + '，mode=' + MODE + '）')
+    }
+  }
+  if (rows.length !== (p ? p.filteredHosts.length : -1)) {
+    fails.push('表格渲染行数 ' + rows.length + ' 与过滤结果不一致')
+  }
+
+  document.getElementById('out').textContent =
+    'mode=' + MODE + '  viewport=' + window.innerWidth + 'x' + window.innerHeight +
+    '  rows=' + rows.length + '  options=' + (p ? p.tagOptions.map(o => o.label).join(' / ') : '-') +
+    '\n' + (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：标签筛选符合预期')
+}, 1500)
+  </script>
+</body>
+</html>

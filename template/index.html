@@ -20,6 +20,8 @@
   <script src="/static/wails-shim.js"></script>
   <!-- 统一错误出口：app.js 的拦截器与全局 error/unhandledrejection 都经它弹出（必须早于 app.js 装载） -->
   <script src="/static/error_notice.js"></script>
+  <!-- 共享 Markdown 渲染（主机安全的 AI 报告与文档速览共用，必须先于页面脚本装载） -->
+  <script src="/static/markdown.js"></script>
   <!-- AI 输出高亮：把模型结论里的数值 / 风险 / 正常 / 注意词与标识符着色（AI 面板 v-html 用） -->
   <script src="/static/ai_highlight.js"></script>
   <script src="/static/pages/overview.js"></script>
@@ -136,6 +138,7 @@
   <script src="/static/pages/mysql_transfer_util.js"></script>
   <script src="/static/pages/mysql_export.js"></script>
   <script src="/static/pages/mysql_import.js"></script>
+  <script src="/static/pages/mysql_impact.js"></script>
   <script src="/static/pages/mysql_workbench.js"></script>
   <script src="/static/pages/mysql.js"></script>
   <!-- Redis 工具：共用函数 → 值预览 → key 浏览器 → 页面（顺序即依赖顺序） -->
@@ -147,6 +150,16 @@
   <script src="/static/pages/metrics_chart.js"></script>
   <script src="/static/pages/metrics_ai.js"></script>
   <script src="/static/pages/metrics.js"></script>
+  <!-- 漏洞修复工具（RHEL 安全公告扫描 · 修复计划表） -->
+  <script src="/static/pages/linuxpatch.js"></script>
+  <!-- 主机安全审计（Rocky 只读体检 · 规则判定 + AI 解读，AI 不接触主机） -->
+  <script src="/static/pages/hostsec.js"></script>
+  <!-- 容器镜像漏洞扫描：详情组件先于页面（页面在 components 里引用） -->
+  <script src="/static/pages/containerscan_detail.js"></script>
+  <script src="/static/pages/containerscan.js"></script>
+  <!-- 文档速览：docx / xlsx / pdf / md / txt 预览 + AI 对话（面板组件先于页面） -->
+  <script src="/static/pages/docs_chat.js"></script>
+  <script src="/static/pages/docs.js"></script>
   <!-- 设置：AI / 系统信息 / 数据表 三个页签组件先于页面装配（由 SettingsPage 以 components 引用） -->
   <script src="/static/pages/settings_ai.js"></script>
   <script src="/static/pages/settings_system.js"></script>

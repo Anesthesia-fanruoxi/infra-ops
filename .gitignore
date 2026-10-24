@@ -59,3 +59,9 @@ Thumbs.db
 # 渲染台临时产物（Edge 临时 profile 与截图）
 script/_shots/
 script/__measure_profile/
+
+# IDE 配置（Trae）
+.trae/
+
+# 套件模板渲染残留（形如 {{home_dir}} 的占位目录，误生成）
+{{home_dir}}/

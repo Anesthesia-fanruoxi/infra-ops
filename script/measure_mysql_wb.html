@@ -50,6 +50,10 @@
 //           分析面板放在结果表格下方整块展开；含建索引语句 / 优化后语句代码块（一键复制）；
 //           普通 SELECT 结果必须无该入口（入口判据 can_analyze 由后端标记）
 // ?idx / ?ddl / ?showsys / ?query / ?ai / ?gen / ?switch / ?stay ：分项采集
+// ?sel   ：选中执行——选中一段只跑这一段（按钮变「执行选中」+「已选 N 行」），只选空白退回全文，
+//          点执行不抢焦点；顺带量工具栏是否被提示挤溢出
+// ?split ：编辑器高度拖拽条——手柄在输入框底边的横线（原生右下角手柄已去掉），
+//          上下拖动改高度，往下拖结果区只剩 10%、往上拖编辑器只剩 10%
 // AI 生成即自动追加进编辑器（追加语义 + 生成结果分号收尾）；面板不再重复展示生成结果（只看用量与涉及表）
 const P = new URLSearchParams(location.search)
 const NO_DBS = P.has('nodbs')
@@ -584,6 +588,137 @@ async function collectQueryData() {
   push('执行中空态 = ' + JSON.stringify(txt(q('.mysql-grid-empty'))))
   await sleep(600)
   push('执行完成: 行数=' + qa('.mysql-table tbody tr').length + ' 结果条=' + JSON.stringify(txt(q('.mysql-grid-bar'))))
+}
+
+// ?sel：选中执行 —— 编辑器里选中一段时只跑这一段（按钮文案 + 「已选 N 行」同步变），
+// 只选中空白则退回全文；点执行不能把焦点从编辑器抢走，否则选区高亮消失像是「选中丢了」
+async function collectSelectExec() {
+  push('—— 选中执行（?sel）——')
+  const ed = q('.mysql-editor')
+  const runBtn = () => qa('.mysql-editor-bar .el-button').find(b => b.textContent.includes('执行'))
+  const label = () => { const b = runBtn(); return b ? b.textContent.replace('Ctrl+Enter', '').trim() : '(无)' }
+  const tip = () => (q('.mysql-sel-tip') ? txt(q('.mysql-sel-tip')) : '(无)')
+  if (!ed) { push('未找到编辑器'); return }
+
+  const ALL = 'SELECT 1;\n\nSELECT 2;'
+  ed.value = ALL
+  ed.dispatchEvent(new Event('input'))
+  await sleep(150)
+  push('初始: 按钮=' + JSON.stringify(label()) + ' 提示=' + tip())
+
+  // 选中第二段：按钮文案与提示要立刻跟着变
+  const a = ALL.indexOf('SELECT 2')
+  ed.focus()
+  ed.setSelectionRange(a, ALL.length)
+  ed.dispatchEvent(new Event('select'))
+  await sleep(100)
+  push('选中第二段: 按钮=' + JSON.stringify(label()) + ' 提示=' + tip())
+
+  // 点执行按钮不得把焦点抢走（@mousedown.prevent）——dispatchEvent 返回 false 即已 preventDefault
+  const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+  runBtn().dispatchEvent(ev)
+  push('点执行 mousedown 已拦截(焦点留在编辑器): ' + (ev.defaultPrevented ? 'PASS' : 'FAIL'))
+
+  window.__posts.length = 0
+  runBtn().click()
+  await sleep(600)
+  const p1 = lastPost('/query')
+  push('选中执行发出的 SQL: ' + JSON.stringify(p1 ? p1.body.sql : '(没发出)'))
+  push('执行后按钮/提示: ' + JSON.stringify(label()) + ' ' + tip())
+  push('执行后结果行数: ' + qa('.mysql-table tbody tr').length)
+  push('结果区 SQL 上下文: ' + JSON.stringify(txt(q('.mysql-grid-bar'))))
+
+  // 只选中两句之间的空行 = 没选，必须退回全文
+  ed.focus()
+  ed.setSelectionRange(9, a)
+  ed.dispatchEvent(new Event('select'))
+  await sleep(100)
+  push('只选空白: 按钮=' + JSON.stringify(label()) + ' 提示=' + tip())
+  window.__posts.length = 0
+  runBtn().click()
+  await sleep(600)
+  const p2 = lastPost('/query')
+  push('只选空白时发出的 SQL: ' + JSON.stringify(p2 ? p2.body.sql : '(没发出)'))
+
+  // 清空选区后回到「执行」
+  ed.focus()
+  ed.setSelectionRange(0, 0)
+  ed.dispatchEvent(new Event('select'))
+  await sleep(100)
+  push('清空选区: 按钮=' + JSON.stringify(label()) + ' 提示=' + tip())
+
+  // 工具栏不能被「已选 N 行」挤坏：控件右边界不得越过栏右边界
+  ed.setSelectionRange(a, ALL.length)
+  ed.dispatchEvent(new Event('select'))
+  await sleep(120)
+  const bar = q('.mysql-editor-bar')
+  const barR = bar.getBoundingClientRect().right
+  const over = qa('.mysql-editor-bar > *').filter(e => e.getBoundingClientRect().right > barR + 0.5)
+  push('工具栏溢出: ' + (over.length ? 'FAIL(' + over.map(txt).join('/') + ')' : 'PASS')
+    + ' 栏宽=' + Math.round(bar.getBoundingClientRect().width)
+    + ' 按钮右边界=' + Math.round(runBtn().getBoundingClientRect().right))
+  push('JS 错误: ' + (errors.length ? errors.join(' | ') : '无'))
+}
+
+// ?split：编辑器高度拖拽条 —— 手柄在输入框底边那条横线（不是原生右下角），
+// 上下拖动改高度，两端各留容器 10%；拖到时整页锁行光标、松手复位
+async function collectSplitter() {
+  push('—— 编辑器高度拖拽（?split）——')
+  // 量之前先切到「结果」页签：v-show 隐藏的 pane 高度恒为 0，量了也看不出分配比例
+  const dataTab = qa('.mysql-main > .mysql-tabs .mysql-tab').find(t => t.textContent.trim() === '结果')
+  if (dataTab) dataTab.click()
+  await sleep(200)
+  // headless 下 rAF 停摆 ⇒ CSS 过渡不推进，量到的会是起始色（假象）。
+  // 关掉过渡再读，才能判断 is-dragging 的蓝色到底生效了没有
+  const noAnim = document.createElement('style')
+  noAnim.textContent = '.mysql-splitter, .mysql-splitter::before { transition: none !important }'
+  document.head.appendChild(noAnim)
+  await sleep(50)
+
+  const ed = q('.mysql-editor')
+  const bar = q('.mysql-splitter')
+  const main = q('.mysql-main')
+  const pane = qa('.mysql-pane').find(e => getComputedStyle(e).display !== 'none')
+  if (!ed || !bar || !main || !pane) { push('未找到编辑器/拖拽条/可见结果区'); return }
+  const H = el => Math.round(el.getBoundingClientRect().height)
+  const pct = (a, b) => Math.round(a / b * 1000) / 10 + '%'
+  const snap = (tag) => push(tag + ': 编辑器=' + H(ed) + '(' + pct(H(ed), H(main)) + ')'
+    + ' 结果区=' + H(pane) + '(' + pct(H(pane), H(main)) + ') 容器=' + H(main))
+
+  push('原生 resize 手柄: ' + getComputedStyle(ed).resize
+    + (getComputedStyle(ed).resize === 'none' ? ' PASS' : ' FAIL'))
+  const br = bar.getBoundingClientRect()
+  push('拖条位置: 距输入框下缘=' + Math.round(br.top - ed.getBoundingClientRect().bottom)
+    + 'px 条高=' + Math.round(br.height) + ' 条宽=' + Math.round(br.width))
+  // 标识线是 ::before，拿不到 rect，读伪元素计算样式
+  const dot = getComputedStyle(bar, '::before')
+  push('标识线(常态): ' + dot.width + '×' + dot.height + ' 色=' + dot.backgroundColor)
+  snap('初始')
+
+  const drag = async (dy) => {
+    const r = bar.getBoundingClientRect()
+    const x = r.left + 20
+    const y = r.top + r.height / 2
+    bar.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y }))
+    await sleep(60)
+    push('按下时: 条 is-dragging=' + bar.classList.contains('is-dragging')
+      + ' body 锁定=' + document.body.classList.contains('mysql-resizing')
+      + ' 光标=' + getComputedStyle(document.body).cursor
+      + ' 标识线色=' + getComputedStyle(bar, '::before').backgroundColor)
+    document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y + dy }))
+    await sleep(60)
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    await sleep(140)
+    snap('鼠标移动 ' + dy + 'px')
+    push('松手后: body 锁定=' + document.body.classList.contains('mysql-resizing')
+      + ' 高度已记住=' + JSON.stringify(localStorage.getItem('mysql-editor-h')))
+  }
+  await drag(600)   // 往下拖到底：结果区只能剩 ~10%
+  await drag(-600)  // 往上拖到底：编辑器只能剩 ~10%
+  push('拖到底后界面仍完整: 执行按钮=' + !!qa('.mysql-editor-bar .el-button').find(b => b.textContent.includes('执行'))
+    + ' 页签=' + tabList()
+    + ' 结果表格行=' + qa('.mysql-table tbody tr').length)
+  push('JS 错误: ' + (errors.length ? errors.join(' | ') : '无'))
 }
 
 // ?cancel：慢 SQL 中断 —— 点执行后请求挂起（6s 慢查询），执行中才出现「取消」按钮；
@@ -1206,6 +1341,8 @@ async function collectGenBackground() {
     if (P.has('ddl')) await collectDDL()
     if (P.has('showsys')) await collectShowSys()
     if (P.has('query')) await collectQueryData()
+    if (P.has('sel')) await collectSelectExec()
+    if (P.has('split')) await collectSplitter()
     if (P.has('cancel')) await collectCancel()
     if (P.has('explain')) await collectExplain()
     if (P.has('ai')) await collectAI()
