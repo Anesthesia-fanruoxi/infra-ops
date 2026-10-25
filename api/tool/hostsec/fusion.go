@@ -34,21 +34,27 @@ func normTitle(s string) string { return counterRe.ReplaceAllString(s, "N$1") }
 
 // fusionHost 一台主机的报告摘要。
 type fusionHost struct {
-	HostID    int64
-	Name      string
-	IP        string
-	OS        string
-	CreatedAt string
-	Findings  []Finding
+	HostID         int64
+	Name           string
+	IP             string
+	OS             string
+	Tag            string // 手工标签（无自动识别时的回退分组）
+	Cluster        string // 自动识别的集群归属（CA 哈希 / server 端点）
+	Role           string // control-plane / worker / etcd / k8s-installed / non-k8s
+	RoleConfidence string
+	CreatedAt      string
+	Findings       []Finding
+	Coverage       string // 采集覆盖摘要：非 root / 缺失段会改变结论可信度
 }
 
 // aggItem 一项跨主机聚合结果。
 type aggItem struct {
-	Key    string
-	Module string
-	Title  string // 代表性标题（取第一台出现的原文）
-	Level  string
-	Hosts  []string // 出现该问题的主机名
+	Key      string
+	Module   string
+	Title    string // 代表性标题（取第一台出现的原文）
+	Level    string
+	Hosts    []string // 出现该问题的主机名
+	Evidence []string // 代表性证据（限少量）：跨机对齐同一 IP/路径/账户/命令要靠原文，不能只看标题
 }
 
 // aggResult 聚合结果：差异项（少数主机）+ 基线项（多数主机）。
@@ -91,6 +97,14 @@ func aggregateFindings(hosts []fusionHost) aggResult {
 				it.Level = "danger"
 			}
 			it.Hosts = append(it.Hosts, h.Name)
+			for _, e := range f.Evidence {
+				if len(it.Evidence) >= 6 {
+					break
+				}
+				if !containsStr(it.Evidence, e) {
+					it.Evidence = append(it.Evidence, e)
+				}
+			}
 		}
 	}
 	for _, k := range order {
@@ -122,20 +136,103 @@ func aggregateFindings(hosts []fusionHost) aggResult {
 	return res
 }
 
+// groupAgg 一个「集群 + 角色」分组的聚合结果。
+type groupAgg struct {
+	Label  string
+	Total  int
+	Rare   []aggItem
+	Common []aggItem
+}
+
+// groupKey 分组键：自动识别的集群 + 角色；识别不到时回退手工标签。
+func groupKey(h fusionHost) (key, label string) {
+	role := h.Role
+	if role == "" || role == "non-k8s" {
+		if h.Tag != "" {
+			role = h.Tag
+		} else if role == "" {
+			role = "未识别"
+		}
+	}
+	label = roleLabel(role)
+	if role == "未识别" || role == "" {
+		label = "未识别角色"
+	}
+	if h.Cluster != "" {
+		return h.Cluster + "|" + role, nonEmpty(h.Cluster, "集群未知") + " · " + label
+	}
+	return role, label
+}
+
+// aggregateGroups 按集群/角色分组聚合：每组独立算基线，避免把控制面独有项当成集群级异常。
+func aggregateGroups(hosts []fusionHost) []groupAgg {
+	buckets := map[string][]fusionHost{}
+	labels := map[string]string{}
+	var order []string
+	for _, h := range hosts {
+		k, label := groupKey(h)
+		if _, ok := buckets[k]; !ok {
+			order = append(order, k)
+			labels[k] = label
+		}
+		buckets[k] = append(buckets[k], h)
+	}
+	out := make([]groupAgg, 0, len(order))
+	for _, k := range order {
+		a := aggregateFindings(buckets[k])
+		out = append(out, groupAgg{Label: labels[k], Total: a.Total, Rare: a.Rare, Common: a.Common})
+	}
+	return out
+}
+
+// writeAggFindings 写一组“差异 / 基线”。h 是标题前缀（全局用 ##，分组用 ####）。
+func writeAggFindings(b *strings.Builder, agg aggResult, h string) {
+	b.WriteString("\n" + h + "跨机差异（只出现在少数主机上 —— 优先排查）\n")
+	if len(agg.Rare) == 0 {
+		b.WriteString("（没有发现个别主机的独有异常）\n")
+	}
+	for _, it := range agg.Rare {
+		b.WriteString(fmt.Sprintf("- [%s] %s：%s（%d/%d 台：%s）\n",
+			it.Level, it.Module, it.Title, len(it.Hosts), agg.Total, strings.Join(it.Hosts, "、")))
+		// 证据原文是跨机对齐实体的唯一依据（同 IP/同路径/同账户），不能只给标题。
+		for i, ev := range it.Evidence {
+			if i >= 4 {
+				break
+			}
+			b.WriteString("    · " + ev + "\n")
+		}
+	}
+	b.WriteString("\n" + h + "基线项（多数主机都有）\n")
+	if len(agg.Common) == 0 {
+		b.WriteString("（无）\n")
+	}
+	for i, it := range agg.Common {
+		if i >= 15 {
+			b.WriteString(fmt.Sprintf("- …… 另有 %d 项\n", len(agg.Common)-15))
+			break
+		}
+		b.WriteString(fmt.Sprintf("- [%s] %s：%s（%d/%d 台）\n",
+			it.Level, it.Module, it.Title, len(it.Hosts), agg.Total))
+	}
+}
+
 const fusionSystem = `你是集群安全分析师。输入是**同一批主机**的体检结果（同一套规则、相近时间采集）。
 
 你的价值不在复述单机报告，而在横向对比。必须做到：
-1. **找出偏离基线的机器**：同一项检查多数主机正常、个别异常 = 配置漂移或被改过，优先排查。
-2. **区分系统性缺陷与个例**：多数主机都有的是基线配置问题（影响面大但已知）；只在一两台出现的才是新线索。
-3. **跨机关联**：同名可疑账户、相同外联地址、同一批落地文件出现在多台主机上 = 横向移动的痕迹；
-   同一服务在不同机器上监听端口不同 = 配置漂移。
-4. 用户可能补充背景（云安全组、网络边界、业务用途），据此修正风险判定，并注明「依据使用者补充」。
+1. **先读「采集覆盖」**：非 root、关键段缺失/为空的主机，“无发现”不等于正常；这类主机不能参与基线统计，相关结论只能写“无法判定/需要上机核实”。
+2. **找出偏离基线的机器**：同一项检查多数主机正常、个别异常 = 配置漂移或被改过，优先排查。
+3. **区分系统性缺陷与个例**：多数主机都有的是基线配置问题（影响面大但已知）；只在一两台出现的才是新线索。
+4. **跨机关联要对齐实体**：相同外联 IP/域名、相同公钥指纹、相同文件路径/哈希、相同定时任务命令、相同监听端口/账户名 = 横向移动或同一批投放；只有标题相同不算关联，必须引用证据原文。
+5. 带角色/标签的主机（k8s 的 master/control-plane/worker/etcd 等）先按角色分组再比：控制面与工作节点的差异是设计差异，不是漂移；跨角色共有的异常才是集群级风险。
+6. 用户可能补充背景（云安全组、网络边界、业务用途），据此修正风险判定，并注明「依据使用者补充」。
+7. 区分【事实】与【推断】：推断必须给依据；没有证据的结论不要写。
 
 输出中文 Markdown，结构固定：
 ## 集群总体结论（3 句内：整体水平 + 最主要的两个问题）
+## 采集可信度（哪几台非 root / 缺关键段，哪些结论只能算无法判定）
 ## 偏离基线的机器（重点：哪台机器有什么别家没有的问题，说明为什么可疑）
 ## 系统性缺陷（多台共有，给出影响面 N/M 台）
-## 横向对比线索（账户/端口/进程/外联的跨机异同）
+## 横向对比线索（账户/端口/进程/外联/文件的跨机异同，引用证据原文）
 ## 集群级整改优先级（先修影响面大的，再修单机个例）
 
 不要逐台复述单机报告，不要输出与分析无关的客套话。`
@@ -175,9 +272,28 @@ func (h *Handler) Fusion(c *gin.Context) {
 		r := list[0]
 		var fs []Finding
 		_ = json.Unmarshal([]byte(r.Findings), &fs)
+		tag := ""
+		if host, herr := h.d.HostRepo.GetByID(id); herr == nil && host != nil {
+			tag = host.Tag
+		}
+		cov, cluster, role, conf := "", "", "", ""
+		if snap, serr := h.d.Reports.GetSnapshot(id); serr == nil && snap != nil {
+			sec := ParseSections(snap.Raw)
+			cov = coverageBrief(sec)
+			ci := detectCluster(sec)
+			cluster, role, conf = ci.Cluster, ci.Role, ci.Confidence
+		}
+		// 自动识别失败时回退到手工标签，保证老快照/特殊发行版仍能分组。
+		if (role == "" || role == "non-k8s") && tag != "" {
+			role = tag
+			if conf == "" {
+				conf = "手工标签"
+			}
+		}
 		hosts = append(hosts, fusionHost{
 			HostID: r.HostID, Name: r.HostName, IP: r.HostIP,
-			OS: r.OS, CreatedAt: r.CreatedAt, Findings: fs,
+			OS: r.OS, Tag: tag, Cluster: cluster, Role: role, RoleConfidence: conf,
+			CreatedAt: r.CreatedAt, Findings: fs, Coverage: cov,
 		})
 	}
 	if len(missing) > 0 {
@@ -276,29 +392,39 @@ func buildFusionMessages(hosts []fusionHost, note string) []aiopenai.Message {
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("## 集群范围（%d 台）\n", len(hosts)))
 	for _, h := range hosts {
-		b.WriteString(fmt.Sprintf("- %s（%s，%s，体检于 %s）\n", h.Name, h.IP, nonEmpty(h.OS, "未知系统"), h.CreatedAt))
+		role := nonEmpty(h.Role, nonEmpty(h.Tag, "未识别"))
+		cluster := nonEmpty(h.Cluster, "集群未知")
+		b.WriteString(fmt.Sprintf("- %s（%s，%s，集群 %s，角色 %s，体检于 %s）\n",
+			h.Name, h.IP, nonEmpty(h.OS, "未知系统"), cluster, roleLabel(role), h.CreatedAt))
+	}
+	b.WriteString("\n## 节点角色（自动识别，用于分组对比）\n")
+	for _, h := range hosts {
+		b.WriteString(fmt.Sprintf("- %s：%s / 集群 %s / 置信度 %s\n",
+			h.Name, roleLabel(nonEmpty(h.Role, "未识别")), nonEmpty(h.Cluster, "未知"),
+			nonEmpty(h.RoleConfidence, "未知")))
 	}
 
-	b.WriteString("\n## 跨机差异（只出现在少数主机上 —— 优先排查）\n")
-	if len(agg.Rare) == 0 {
-		b.WriteString("（没有发现个别主机的独有异常）\n")
-	}
-	for _, it := range agg.Rare {
-		b.WriteString(fmt.Sprintf("- [%s] %s：%s（%d/%d 台：%s）\n",
-			it.Level, it.Module, it.Title, len(it.Hosts), agg.Total, strings.Join(it.Hosts, "、")))
+	b.WriteString("\n## 采集覆盖（先读：非 root/缺失段不能当正常）\n")
+	for _, h := range hosts {
+		b.WriteString(fmt.Sprintf("- %s：%s\n", h.Name, nonEmpty(h.Coverage, "未记录")))
 	}
 
-	b.WriteString("\n## 基线项（多数主机都有）\n")
-	if len(agg.Common) == 0 {
-		b.WriteString("（无）\n")
-	}
-	for i, it := range agg.Common {
-		if i >= 15 {
-			b.WriteString(fmt.Sprintf("- …… 另有 %d 项\n", len(agg.Common)-15))
-			break
+	// 角色识别成功的主机 ≥2 台时，按「集群 + 角色」分组做基线：
+	// 控制面的 6443/apiserver 与工作节点的差异是设计差异，不能当成“少数异常”。
+	k8sHosts := 0
+	for _, h := range hosts {
+		if h.Role != "" && h.Role != "non-k8s" {
+			k8sHosts++
 		}
-		b.WriteString(fmt.Sprintf("- [%s] %s：%s（%d/%d 台）\n",
-			it.Level, it.Module, it.Title, len(it.Hosts), agg.Total))
+	}
+	if k8sHosts >= 2 {
+		b.WriteString("\n## 按集群/角色分组的差异与基线\n")
+		for _, g := range aggregateGroups(hosts) {
+			b.WriteString(fmt.Sprintf("\n### %s（%d 台）\n", g.Label, g.Total))
+			writeAggFindings(&b, aggResult{Total: g.Total, Rare: g.Rare, Common: g.Common}, "#### ")
+		}
+	} else {
+		writeAggFindings(&b, agg, "## ")
 	}
 
 	b.WriteString("\n## 各主机发现项（只列 danger/warn）\n")

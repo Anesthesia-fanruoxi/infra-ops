@@ -88,13 +88,17 @@ type scanTask struct {
 
 // hostReport 单台主机的完整报告（任务内存态；入库后 findings 走 hostsec_reports）。
 type hostReport struct {
-	HostID   int64     `json:"host_id"`
-	HostName string    `json:"host_name"`
-	HostIP   string    `json:"host_ip"`
-	OS       string    `json:"os"`
-	Findings []Finding `json:"findings"`
-	MarkedAt string    `json:"marked_at"`
-	ReportID int64     `json:"report_id,omitempty"` // 入库后的报告 id（历史可回看）
+	HostID         int64     `json:"host_id"`
+	HostName       string    `json:"host_name"`
+	HostIP         string    `json:"host_ip"`
+	OS             string    `json:"os"`
+	Cluster        string    `json:"cluster,omitempty"`
+	Role           string    `json:"role,omitempty"`
+	RoleConfidence string    `json:"role_confidence,omitempty"`
+	RoleEvidence   []string  `json:"role_evidence,omitempty"`
+	Findings       []Finding `json:"findings"`
+	MarkedAt       string    `json:"marked_at"`
+	ReportID       int64     `json:"report_id,omitempty"` // 入库后的报告 id（历史可回看）
 	// RawPath 本次原始采集文本的落盘位置（只保留最近一次）。历史报告从库里读，没有这个字段——
 	// 那时的原始文本已被后一次分析覆盖，不能拿最新的原文冒充历史报告的原文。
 	RawPath string `json:"raw_path,omitempty"`
@@ -319,7 +323,7 @@ func (h *Handler) collectOne(key string, idx int, hostID int64) {
 			s.Status = "unsupported"
 			s.Name, s.IP = host.Name, host.IP
 			s.OS = osPretty
-			s.Error = "仅支持 RHEL 系（Rocky / AlmaLinux / CentOS / Alibaba Cloud Linux / Anolis），当前 " + nonEmpty(osPretty, osID, "未知发行版")
+			s.Error = "仅支持 RHEL 兼容系 7 及以上（Rocky / AlmaLinux / CentOS 7+ / RHEL 7+ / Alibaba Cloud Linux 3 / Anolis），当前 " + nonEmpty(osPretty, osID, "未知发行版")
 		})
 		return
 	}
@@ -335,9 +339,12 @@ func (h *Handler) collectOne(key string, idx int, hostID int64) {
 		}
 	}
 
+	ci := detectCluster(sec)
 	rep := &hostReport{
 		HostID: hostID, HostName: host.Name, HostIP: host.IP,
-		OS: osPretty, Findings: findings,
+		OS: osPretty, Cluster: ci.Cluster, Role: ci.Role,
+		RoleConfidence: ci.Confidence, RoleEvidence: ci.Evidence,
+		Findings: findings,
 		MarkedAt: time.Now().Format("2006-01-02 15:04:05"),
 	}
 	m := model.HostsecReport{
@@ -429,14 +436,10 @@ func parseID(s string) (int64, bool) {
 	return v, true
 }
 
-// parseOS 解析 OS 段「ID|PRETTY_NAME」。
+// parseOS 解析 OS 段（新版 ID|VERSION_ID|PLATFORM_ID|PRETTY_NAME，旧版 ID|PRETTY_NAME）。
 func parseOS(out string) (id, pretty string) {
-	parts := strings.SplitN(strings.TrimSpace(out), "|", 2)
-	id = strings.TrimSpace(parts[0])
-	if len(parts) > 1 {
-		pretty = strings.TrimSpace(parts[1])
-	}
-	return
+	o := parseOSRelease(out)
+	return o.ID, o.Pretty
 }
 
 func nonEmpty(vals ...string) string {

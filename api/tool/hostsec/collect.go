@@ -16,7 +16,8 @@ import "strings"
 
 // collectScript 只读采集脚本。段落清单：
 //
-//	OS       发行版（判定安装建议用 dnf 还是 apt）
+//	OS       发行版（ID|VERSION_ID|PLATFORM_ID|PRETTY_NAME —— 版本决定 dnf/yum、authselect/authconfig、EOL 判定）
+//	COLLECT  采集身份与时间（user/uid/time）—— 非 root 时关键段不可读，必须让规则层与 AI 都知道
 //	AUDITD   auditd 运行/自启/安装状态 —— 登录与系统调用审计的总开关
 //	CMDAUDIT auditd 规则清单（auditctl -l）：判定是否审计命令执行（execve）
 //	HISTSHR  历史共享配置（/etc/bashrc、~/.bashrc… 里的 histappend / PROMPT_COMMAND /
@@ -48,18 +49,27 @@ import "strings"
 //	SSH      SSH 生效配置（sshd -T 精选）+ sshd_config.d drop-in 原文（Rocky 9/10 用 drop-in）
 //	NET      监听端口（ss -tunlp：含启动进程与属主，供「端口是谁启动的」关联）
 //	NETCONN  出站/连接面（established 采样、ss -s、conntrack、ip addr/route/neigh）
+//	K8S      k8s 节点角色与集群归属：unit/bin/静态 Pod 清单/kubeconfig 的 server、name/CA 哈希/
+//	          运行时/CNI。只读 kubeconfig 的 server、name 行，绝不回传 client-key-data 等凭据。
 //	CONTAINER 容器清单与特权/挂载面（docker|podman）
 //	FIREWALL 防火墙状态与放通（firewalld 优先，nft/iptables 兜底）
 //	SELINUX  SELinux 运行模式与 /etc/selinux/config（RHEL 系默认 enforcing，关掉是重大降级）
 //	FAILED   失败的服务（systemctl --failed）：崩溃循环/启动即挂的直接信号
 //	PAM      登录防护（pam_faillock / pam_pwquality 关键行 + pwquality.conf）
 //	HARDEN   内核/加密加固抽查（sysctl 关键项 + crypto-policies + 时间同步）
-//	INTEGRITY 包完整性抽查（rpm -Va 限时 45s，只报大小/权限/属主变化；digest 关闭控耗时）
+//	INTEGRITY 包完整性抽查（rpm -Va 限时 45s，只报大小/权限/属主变化；digest 关闭控耗时；
+//	         带 uid/flag/rc 探测行 —— 区分“确实无变化”与“非 root / rpm 不支持参数 / 超时”）
 //	PROC     CPU 占用前列进程 + 非常规路径/已删除的运行中可执行文件（/proc/*/exe）
 //	TMP      /tmp /var/tmp /dev/shm 下的可执行文件
 const collectScript = `export LC_ALL=C
 echo '===OS==='
-if [ -r /etc/os-release ]; then . /etc/os-release 2>/dev/null; echo "${ID:-unknown}|${PRETTY_NAME:-}"; else echo 'unknown|'; fi
+# 四段：ID|VERSION_ID|PLATFORM_ID|PRETTY_NAME。VERSION_ID 是给规则层分版本的（EL7/8/9/10），
+# 旧版采集端只有 ID|PRETTY_NAME，解析层两种都兼容。
+if [ -r /etc/os-release ]; then . /etc/os-release 2>/dev/null; echo "${ID:-unknown}|${VERSION_ID:-}|${PLATFORM_ID:-}|${PRETTY_NAME:-}"; else echo 'unknown|||'; fi
+echo '===COLLECT==='
+echo "user: $(id -un)"
+echo "uid: $(id -u)"
+echo "time: $(date -Is 2>/dev/null || date)"
 echo '===AUDITD==='
 systemctl is-active auditd 2>/dev/null || echo inactive
 systemctl is-enabled auditd 2>/dev/null || echo disabled
@@ -137,7 +147,12 @@ for f in /etc/sudoers /etc/sudoers.d/*; do
 done
 echo '===FSPRIV==='
 echo '--- SUID/SGID ---'
-timeout 60 find / -xdev \( -perm -4000 -o -perm -2000 \) -type f 2>/dev/null | head -n 80
+# 逐挂载点扫（-xdev 只保证不跨文件系统）：/var、/home 单独分区时，只扫 / 会整段漏掉。
+if command -v findmnt >/dev/null 2>&1; then
+  timeout 60 sh -c 'for m in $(findmnt -rno TARGET 2>/dev/null); do find "$m" -xdev \( -perm -4000 -o -perm -2000 \) -type f 2>/dev/null; done' | head -n 80
+else
+  timeout 60 find / -xdev \( -perm -4000 -o -perm -2000 \) -type f 2>/dev/null | head -n 80
+fi
 echo '--- capabilities ---'
 command -v getcap >/dev/null 2>&1 && timeout 40 getcap -r /usr /bin /sbin /etc /opt 2>/dev/null | head -n 30 || echo 'getcap: unavailable'
 echo '--- /etc world-writable / 无属主 ---'
@@ -329,6 +344,56 @@ echo '--- ip route ---'
 ip route 2>/dev/null | head -n 20
 echo '--- ip neigh ---'
 ip neigh 2>/dev/null | head -n 20
+echo '===K8S==='
+# 节点角色自动识别（确定性信号，不靠主机名/标签猜）：
+#   kube-apiserver/controller-manager/scheduler 进程或静态 Pod 清单 = 控制面；
+#   kubelet 进程/unit 或 k3s-agent/rke2-agent = 工作节点；只在装包未启动 = k8s-installed。
+# 集群归属优先用 CA 证书哈希（同集群同 CA），其次 kubeconfig 的 server 端点。
+# kubeconfig 只 grep server/name 行：admin.conf/k3s.yaml 里有 client-key/token，绝不整文件回传。
+echo "hostname: $(hostname 2>/dev/null)"
+echo '--- units ---'
+for u in kubelet kube-proxy k3s k3s-agent rke2-server rke2-agent k0scontroller k0sworker microk8s; do
+  # systemctl is-active 对不存在的 unit 也会输出 inactive，必须先确认 unit 文件存在，
+  # 否则每台机器都会被判成“装过 kubelet”。
+  systemctl list-unit-files --no-legend "$u" 2>/dev/null | grep -q "^$u[.]service" || continue
+  a=$(systemctl is-active "$u" 2>/dev/null)
+  e=$(systemctl is-enabled "$u" 2>/dev/null)
+  echo "unit: $u active=$a enabled=$e"
+done
+echo '--- bins ---'
+for b in kubelet kubeadm kubectl crictl ctr; do
+  p=$(command -v "$b" 2>/dev/null)
+  [ -n "$p" ] && echo "bin: $b $p"
+done
+echo '--- manifests ---'
+for f in /etc/kubernetes/manifests/*.yaml; do
+  [ -f "$f" ] && echo "manifest: $(basename "$f")"
+done
+echo '--- kubeconfig identity ---'
+for f in /etc/kubernetes/kubelet.conf /etc/kubernetes/admin.conf /etc/kubernetes/controller-manager.conf /etc/kubernetes/scheduler.conf /etc/rancher/k3s/k3s.yaml /etc/rancher/rke2/rke2.yaml; do
+  [ -r "$f" ] || continue
+  srv=$(grep -E '^[[:space:]]*server:' "$f" 2>/dev/null | head -n1 | sed 's/.*server:[[:space:]]*//')
+  nm=$(grep -E '^[[:space:]]*name:' "$f" 2>/dev/null | head -n1 | sed 's/.*name:[[:space:]]*//')
+  # CA 的 base64 前缀是集群级常量（托管集群常常没有 /etc/kubernetes/pki/ca.crt），
+  # 只取前 24 字符做指纹；token/client-key-data 不读。
+  cad=$(grep -E '^[[:space:]]*certificate-authority-data:' "$f" 2>/dev/null | head -n1 | sed 's/.*certificate-authority-data:[[:space:]]*//' | tr -d '"' | cut -c1-24)
+  echo "kubeconfig: $f server=$srv name=$nm ca=$cad"
+done
+echo '--- ca ---'
+for f in /etc/kubernetes/pki/ca.crt /etc/kubernetes/pki/etcd/ca.crt /var/lib/rancher/k3s/server/tls/server-ca.crt /var/lib/rancher/k3s/agent/client-ca.crt /var/lib/rancher/rke2/server/tls/server-ca.crt /var/lib/rancher/rke2/agent/client-ca.crt; do
+  [ -r "$f" ] && echo "ca: $f $(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)"
+done
+echo '--- runtime / cni ---'
+for u in containerd cri-o crio docker; do
+  systemctl list-unit-files --no-legend "$u" 2>/dev/null | grep -q "^$u[.]service" || continue
+  a=$(systemctl is-active "$u" 2>/dev/null)
+  echo "runtime: $u active=$a"
+done
+for f in /etc/cni/net.d/*; do
+  [ -f "$f" ] && echo "cni: $(basename "$f")"
+done
+echo '--- kubelet config ---'
+[ -r /var/lib/kubelet/config.yaml ] && grep -E '^(staticPodPath|clusterDNS|authentication|authorization|hostname|nodeName|hostnameOverride):' /var/lib/kubelet/config.yaml 2>/dev/null | head -n 20
 echo '===CONTAINER==='
 # 容器面：特权容器（privileged=true）等同宿主 root；挂载数供判断宿主目录暴露面。
 if command -v docker >/dev/null 2>&1; then
@@ -435,7 +500,17 @@ findmnt -no TARGET,SOURCE,FSTYPE,OPTIONS 2>/dev/null | grep -E '^/(tmp|dev/shm|h
 echo '--- lsmod ---'
 lsmod 2>/dev/null | head -n 40
 echo '===INTEGRITY==='
-timeout 45 rpm -Va --nofiledigest --noscripts 2>/dev/null | awk 'substr($0,1,1)!="." || substr($0,2,1)!="." || substr($0,6,1)!="." || substr($0,7,1)!="."' | head -n 40
+# 探测行是判定前提：空输出既可能是“全部一致”，也可能是非 root / rpm 4.11 不认 --nofiledigest /
+# 45s 超时。没有探测行就判 ok 会把“没查成”说成“没问题”。
+echo "probe: uid=$(id -u) rpm=$(command -v rpm >/dev/null 2>&1 && echo yes || echo no)"
+if command -v rpm >/dev/null 2>&1; then
+  if rpm --nofiledigest -q rpm >/dev/null 2>&1; then vaflag=--nofiledigest; else vaflag=; fi
+  vaout=$(timeout 45 rpm -Va $vaflag --noscripts 2>/dev/null)
+  varc=$?
+  echo "probe: flag=${vaflag:-none} rc=$varc"
+  printf '%s\n' "$vaout" | awk 'substr($0,1,1)!="." || substr($0,2,1)!="." || substr($0,6,1)!="." || substr($0,7,1)!="."' | head -n 40
+  unset vaout
+fi
 echo '===PKG==='
 # 软件包安装/升级时间线：账户库与配置文件的"同秒变更"多数能由装包解释（%pre 建系统账户），
 # 这是给文件变更找归因的第一手旁证（rpm -qa --last 按安装时间倒序）。

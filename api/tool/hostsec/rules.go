@@ -74,10 +74,131 @@ func evidence(out string, max int) []string {
 	return es
 }
 
+// osRelease 采集端 OS 段。新版四段：ID|VERSION_ID|PLATFORM_ID|PRETTY_NAME；
+// 旧版两段 ID|PRETTY_NAME（历史快照）也兼容 —— 老报告的判定不能因为字段变了就失灵。
+type osRelease struct {
+	ID         string
+	VersionID  string
+	PlatformID string
+	Pretty     string
+}
+
+// parseOSRelease 解析 OS 段。四段与两段都支持；VERSION_ID 去掉引号。
+func parseOSRelease(raw string) osRelease {
+	var o osRelease
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return o
+	}
+	parts := strings.SplitN(raw, "|", 4)
+	o.ID = strings.ToLower(strings.TrimSpace(parts[0]))
+	if len(parts) == 2 {
+		o.Pretty = strings.TrimSpace(parts[1])
+		return o
+	}
+	if len(parts) >= 3 {
+		o.VersionID = strings.Trim(strings.TrimSpace(parts[1]), `"'`)
+		o.PlatformID = strings.Trim(strings.TrimSpace(parts[2]), `"'`)
+	}
+	if len(parts) >= 4 {
+		o.Pretty = strings.TrimSpace(parts[3])
+	}
+	return o
+}
+
+// osVersionInPretty 旧采集端只有 PRETTY_NAME（如 “CentOS Linux 7 (Core)”）：
+// 从发行版名里抠主版本，保证历史快照也能做版本分支。
+var osVersionInPretty = regexp.MustCompile(`(?i)(?:centos|red hat|rhel|rocky|almalinux|oracle linux|alibaba cloud linux|anolis)[^\d]{0,20}(\d+)`)
+
+// major 主版本号：先取 VERSION_ID 的前导数字，再从 PLATFORM_ID（platform:el8）兜底，
+// 最后从 PRETTY_NAME 兜底（兼容旧采集端）。
+func (o osRelease) major() int {
+	if n := leadingInt(o.VersionID); n > 0 {
+		return n
+	}
+	l := strings.ToLower(o.PlatformID)
+	if i := strings.Index(l, "el"); i >= 0 {
+		if n := leadingInt(l[i+2:]); n > 0 {
+			return n
+		}
+	}
+	if m := osVersionInPretty.FindStringSubmatch(o.Pretty); len(m) > 1 {
+		return leadingInt(m[1])
+	}
+	return 0
+}
+
+// family 归到 RHEL 大版本（el6…el10）；版本不明返回空串（此时只按 ID 走通用建议）。
+// Alibaba Cloud Linux 3 是 EL8 兼容、Anolis 23 是 EL9 兼容 —— 它们的 VERSION_ID 不是 RHEL 大版本号。
+func (o osRelease) family(id string) string {
+	if id == "" {
+		id = o.ID
+	}
+	switch id {
+	case "alinux":
+		return "el8"
+	case "anolis":
+		if o.major() >= 23 {
+			return "el9"
+		}
+		if o.major() == 8 {
+			return "el8"
+		}
+	}
+	switch o.major() {
+	case 6, 7, 8, 9, 10:
+		return "el" + strconv.Itoa(o.major())
+	}
+	return ""
+}
+
+// leadingInt 取字符串前导数字（"9.4"→9、"23.0"→23），非数字即停。
+func leadingInt(s string) int {
+	n := 0
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			break
+		}
+		n = n*10 + int(r-'0')
+	}
+	return n
+}
+
+// collectionIdentity 采集身份：优先 COLLECT 段（新版），回退 PRIV 段的 collect-as（老采集端）。
+func collectionIdentity(sec sections) (user string, uid int) {
+	for _, l := range splitLines(sec.Get("COLLECT")) {
+		t := strings.TrimSpace(l)
+		switch {
+		case strings.HasPrefix(t, "user: "):
+			user = strings.TrimSpace(strings.TrimPrefix(t, "user: "))
+		case strings.HasPrefix(t, "uid: "):
+			uid, _ = strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(t, "uid: ")))
+		}
+	}
+	if user == "" {
+		for _, l := range splitLines(sec.Get("PRIV")) {
+			t := strings.TrimSpace(l)
+			if !strings.HasPrefix(t, "collect-as: ") {
+				continue
+			}
+			for _, f := range strings.Fields(strings.TrimPrefix(t, "collect-as:")) {
+				if strings.HasPrefix(f, "uid=") {
+					uid, _ = strconv.Atoi(strings.TrimPrefix(f, "uid="))
+				} else if user == "" {
+					user = f
+				}
+			}
+		}
+	}
+	return user, uid
+}
+
 // BuildFindings 汇总全部模块的判定。osID 用于给安装建议选包管理器。
 func BuildFindings(sec sections, osID string) []Finding {
 	fs := []Finding{}
 	fs = append(fs, infraFindings(sec, osID)...)
+	fs = append(fs, lifecycleFindings(sec)...)
+	fs = append(fs, clusterFindings(sec)...)
 	fs = append(fs, histSharingFindings(sec)...)
 	fs = append(fs, cmdAuditFindings(sec)...)
 	fs = append(fs, loginFindings(sec)...)
@@ -118,6 +239,15 @@ func BuildFindings(sec sections, osID string) []Finding {
 // 后面所有登录审计都是「没看见」，不等于「没发生」。
 func infraFindings(sec sections, osID string) []Finding {
 	var fs []Finding
+	// 采集身份先于一切：非 root 时 btmp/shadow/sudoers/audit 日志/rpm 校验都拿不到，
+	// 后面的“未发现”只能算没看见，不能算没有。
+	if user, uid := collectionIdentity(sec); user != "" && uid != 0 {
+		fs = append(fs, Finding{Module: "审计设施", Level: "warn",
+			Title:  "非 root 采集：关键段不可读，报告不完整",
+			Detail: "采集身份 " + user + "（uid=" + strconv.Itoa(uid) + "）。btmp、/etc/shadow、sudoers、audit 日志、rpm -Va 都需要 root；这些段为空不代表没有问题",
+			Advice: "用 root 凭据重新分析（或在主机上 sudo -i 后确认命令可读），再看报告"})
+	}
+
 	auditd := sec.Get("AUDITD")
 	lines := splitLines(auditd)
 	active, enabled, installed := "unknown", "unknown", "unknown"
@@ -131,7 +261,11 @@ func infraFindings(sec sections, osID string) []Finding {
 			installed = l
 		}
 	}
+	rel := parseOSRelease(sec.Get("OS"))
 	pkg := "dnf install -y "
+	if rel.family(osID) == "el7" {
+		pkg = "yum install -y " // CentOS/RHEL 7 没有 dnf
+	}
 	switch {
 	case installed == "missing":
 		fs = append(fs, Finding{Module: "审计设施", Level: "danger",
@@ -176,6 +310,49 @@ func infraFindings(sec sections, osID string) []Finding {
 			Advice: "用 root 凭据重试；确认 rsyslog 在运行且 journald 已持久化"})
 	}
 	return fs
+}
+
+// lifecycleFindings 发行版生命周期：EOL 等于没有安全更新，已知漏洞会永久可打。
+// 这是“被攻破”的背景风险，优先级高于大多数单项配置。
+func lifecycleFindings(sec sections) []Finding {
+	raw := strings.TrimSpace(sec.Get("OS"))
+	if raw == "" {
+		return nil
+	}
+	o := parseOSRelease(raw)
+	label := nonEmpty(o.Pretty, raw)
+	major := o.major()
+	mk := func(level, title, detail, advice string) []Finding {
+		return []Finding{{Module: "生命周期", Level: level, Title: title, Detail: detail, Advice: advice}}
+	}
+	switch o.ID {
+	case "centos":
+		switch major {
+		case 6:
+			return mk("danger", "CentOS 6 已 EOL（2020-11-30）：无安全更新，且采集能力受限",
+				label+"。CentOS 6 没有 systemd/新版工具，本平台多数段落无法采集",
+				"尽快迁移到 Rocky/AlmaLinux 9/10；迁移前按取证流程保留现场")
+		case 7:
+			return mk("danger", "CentOS 7 已 EOL（2024-06-30）：不再有安全更新",
+				label+"。生命周期结束后新披露的漏洞不会修复，被扫描/爆破只是时间问题",
+				"迁移到 Rocky/AlmaLinux 9/10；迁移前先完成取证，不要把 EOL 机器直接暴露公网")
+		case 8:
+			return mk("danger", "CentOS 8 已 EOL（Linux 8：2021-12-31；Stream 8：2024-05-31）：不再有安全更新",
+				label+"。CentOS Linux 8 与 Stream 8 都已停止维护",
+				"迁移到 Rocky/AlmaLinux 9/10；迁移前先完成取证")
+		case 0:
+			return mk("info", "未识别 CentOS 版本：按通用基线分析",
+				label+"（旧采集端没有 VERSION_ID，无法判断是否 EOL）",
+				"在主机上执行 cat /etc/os-release 核对版本")
+		}
+	case "rhel":
+		if major == 7 {
+			return mk("warn", "RHEL 7 已进入 ELS（2024-06-30 起不再提供常规修复）",
+				label+"。没有 ELS 订阅等同于 EOL：已知漏洞不再修复",
+				"评估迁移到 RHEL/Rocky/AlmaLinux 9/10；迁移前先完成取证")
+		}
+	}
+	return nil
 }
 
 // ---------------- 登录审计 ----------------
@@ -589,9 +766,19 @@ func pamFindings(sec sections) []Finding {
 	if strings.Contains(out, "pam_faillock") {
 		return []Finding{{Module: "登录防护", Level: "ok", Title: "已启用登录失败锁定（pam_faillock）"}}
 	}
+	// EL7 用的是 pam_tally2（没有 authselect/faillock）；认不出来会把“已经配了锁定”误报成没有。
+	if strings.Contains(out, "pam_tally2") {
+		return []Finding{{Module: "登录防护", Level: "ok",
+			Title:  "已启用登录失败锁定（pam_tally2，EL7）",
+			Detail: "老版本 RHEL/CentOS 7 的 faillock 等价实现；确认 deny/unlock_time 符合要求"}}
+	}
+	advice := "authselect enable-feature with-faillock 后确认 system-auth/password-auth 出现 pam_faillock"
+	if parseOSRelease(sec.Get("OS")).family("") == "el7" {
+		advice = "authconfig --enablefaillock --update 后确认 system-auth/password-auth 出现 pam_tally2"
+	}
 	return []Finding{{Module: "登录防护", Level: "info",
-		Title:  "未启用登录失败锁定（pam_faillock）：SSH 密码爆破没有锁定保护",
-		Advice: "authselect enable-feature with-faillock 后确认 system-auth/password-auth 出现 pam_faillock"}}
+		Title:  "未启用登录失败锁定：SSH 密码爆破没有锁定保护",
+		Advice: advice}}
 }
 
 // hardenFindings 内核/加密加固抽查：报鲜明偏离项（RHEL 默认值的降级），其余素材交 AI。
@@ -625,9 +812,13 @@ func hardenFindings(sec sections) []Finding {
 			Title: "dmesg 未限制普通用户读取（kernel.dmesg_restrict=0）"})
 	}
 	if strings.Contains(out, "crypto-policies: LEGACY") {
+		advice := "评估后切回 DEFAULT：update-crypto-policies --set DEFAULT"
+		if parseOSRelease(sec.Get("OS")).family("") == "el7" {
+			advice = "EL7 没有 crypto-policies：升级到 EL8+，或在应用侧禁用弱算法/弱协议"
+		}
 		fs = append(fs, Finding{Module: "内核加固", Level: "warn",
 			Title:  "系统加密策略为 LEGACY：允许过时算法（crypto-policies）",
-			Advice: "评估后切回 DEFAULT：update-crypto-policies --set DEFAULT"})
+			Advice: advice})
 	}
 	if len(fs) == 0 {
 		if strings.TrimSpace(out) == "" {
@@ -649,13 +840,65 @@ func integrityFindings(sec sections) []Finding {
 	if !ok {
 		return nil
 	}
-	out = strings.TrimSpace(out)
-	if out == "" {
+	// 探测行（新版采集端）：uid / rpm / flag / rc。空输出必须先看探测结果，
+	// 否则非 root、rpm 4.11 不认 --nofiledigest、45s 超时都会被误判成“没有变化”。
+	var lines []string
+	var probe struct {
+		seen, rpmSeen, rpmYes, rcSeen bool
+		uid, rc                       int
+	}
+	for _, l := range splitLines(out) {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "probe:") {
+			probe.seen = true
+			for _, f := range strings.Fields(strings.TrimPrefix(t, "probe:")) {
+				switch {
+				case strings.HasPrefix(f, "uid="):
+					probe.uid, _ = strconv.Atoi(strings.TrimPrefix(f, "uid="))
+				case strings.HasPrefix(f, "rpm="):
+					probe.rpmSeen = true
+					probe.rpmYes = strings.TrimPrefix(f, "rpm=") == "yes"
+				case strings.HasPrefix(f, "rc="):
+					probe.rc, _ = strconv.Atoi(strings.TrimPrefix(f, "rc="))
+					probe.rcSeen = true
+				}
+			}
+			continue
+		}
+		if t != "" {
+			lines = append(lines, t)
+		}
+	}
+	if probe.seen {
+		if probe.rpmSeen && !probe.rpmYes {
+			return []Finding{{Module: "完整性", Level: "info",
+				Title:  "rpm 不可用：完整性无法校验",
+				Detail: "主机上没有 rpm（或不在 PATH），本次没有可对比的包记录"}}
+		}
+		if probe.uid != 0 {
+			return []Finding{{Module: "完整性", Level: "info",
+				Title:  "非 root 采集：rpm -Va 无法校验，完整性未判定",
+				Detail: "rpm -Va 需要读包数据库与全盘文件；uid=" + strconv.Itoa(probe.uid) + " 下结果不可信",
+				Advice: "用 root 凭据重新分析；或在主机上以 root 手动执行 rpm -Va"}}
+		}
+		if probe.rcSeen && probe.rc == 124 {
+			return []Finding{{Module: "完整性", Level: "warn",
+				Title:  "rpm -Va 超过 45s 被终止：完整性校验未完成",
+				Detail: "超时不能当作“没有变化”；本次只完成了部分校验",
+				Advice: "在维护窗口以 root 手动执行完整 rpm -Va（不加 --nofiledigest）"}}
+		}
+	}
+	if len(lines) == 0 {
+		if probe.seen && probe.rcSeen && probe.rc != 0 {
+			return []Finding{{Module: "完整性", Level: "info",
+				Title:  fmt.Sprintf("rpm -Va 未返回可判定结果（rc=%d）", probe.rc),
+				Detail: "可能是参数不支持、权限不足或运行时错误；不能当作“没有变化”",
+				Advice: "以 root 手动执行 rpm -Va 核对"}}
+		}
 		return []Finding{{Module: "完整性", Level: "ok",
 			Title:  "rpm -Va 抽查未发现大小/权限/属主变化（45s 限时内完成）",
 			Detail: "digest 未校验（控耗时）；全面校验请上机执行 rpm -Va"}}
 	}
-	lines := splitLines(out)
 	var ev []string
 	var plainEv []string
 	cfg, missing, ghost, plain, other := 0, 0, 0, 0, 0
@@ -1827,7 +2070,8 @@ func procFindings(sec sections) []Finding {
 	total := 0
 	for _, l := range splitLines(proc) {
 		t := strings.TrimSpace(l)
-		if t == "--- exe ---" {
+		// 采集端标题是 “--- exe (非标准路径 / 已删除) ---”，精确匹配旧串会让整段判定失效。
+		if strings.HasPrefix(t, "--- exe") {
 			inExe = true
 			continue
 		}
@@ -2560,13 +2804,32 @@ var supportedIDs = map[string]bool{
 	"anolis":    true, // 龙蜥（同为 RHEL 兼容系）
 }
 
-// Supported 支持范围：RHEL 兼容系。其余主机扫描时直接标「不支持」，
+// Supported 支持范围：RHEL 兼容系 7 及以上。其余主机扫描时直接标「不支持」，
 // 不出半真半假的报告 —— Debian 系的包管理/日志/提权面全都不同，硬分析只会误导。
 func Supported(osID, osRaw string) bool {
-	if supportedIDs[strings.ToLower(strings.TrimSpace(osID))] {
-		return true
+	rel := parseOSRelease(osRaw)
+	id := strings.ToLower(strings.TrimSpace(osID))
+	if id == "" {
+		id = rel.ID
 	}
-	// 衍生版兜底：原始 OS 串（ID|PRETTY_NAME）里带 RHEL 血缘的也放行
-	l := strings.ToLower(osRaw)
-	return strings.Contains(l, "rhel") || strings.Contains(l, "centos") || strings.Contains(l, "rocky")
+	if !supportedIDs[id] {
+		// 衍生版兜底：ID 认不出来，但原始 OS 串里带 RHEL 血缘的也放行
+		l := strings.ToLower(osRaw)
+		if !strings.Contains(l, "rhel") && !strings.Contains(l, "centos") && !strings.Contains(l, "rocky") {
+			return false
+		}
+	}
+	// 版本下限：RHEL/CentOS 6 没有 systemd 与新版工具，采出来也是半份报告。
+	// Alibaba Cloud Linux 3 的 VERSION_ID=3、Anolis 23 的 VERSION_ID=23 不是 RHEL 大版本，不参与比较。
+	floorID := id
+	if !supportedIDs[floorID] {
+		floorID = rel.ID // 衍生版兜底时按 OS 段里的真实 ID 判版本
+	}
+	switch floorID {
+	case "rhel", "centos", "ol", "rocky", "almalinux":
+		if m := rel.major(); m > 0 && m < 7 {
+			return false
+		}
+	}
+	return true
 }

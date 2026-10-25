@@ -24,11 +24,11 @@ func TestFuseMaterial(t *testing.T) {
 	if !strings.Contains(out, "sshd") {
 		t.Fatal("端口段原文应保留（启动进程与属主是关联分析的原料）")
 	}
-	// 单段截断
+	// 单段截断（素材现在前面固定有「采集覆盖」，不能再用总长度卡段上限）
 	big := strings.Repeat("x", fuseSectionCap+100)
 	out = fuseMaterial(sections{"ACCOUNTS": big})
-	if len(out) > fuseSectionCap+200 || !strings.Contains(out, "（本段截断）") {
-		t.Fatalf("超长段应截断: len=%d", len(out))
+	if strings.Count(out, "x") > fuseSectionCap || !strings.Contains(out, "（本段截断）") {
+		t.Fatalf("超长段应截断: x=%d len=%d", strings.Count(out, "x"), len(out))
 	}
 	// 总量封顶：按优先级取，超限后低优先级段整体放弃
 	sec2 := sections{}
@@ -48,6 +48,28 @@ func TestFuseMaterial(t *testing.T) {
 	}
 	if !strings.Contains(fuseMaterial(sections{"OS": "rocky|Rocky"}), "暂无落库采集文本") {
 		t.Fatal("只有非素材段时也要兜底说明")
+	}
+}
+
+// TestCoverageText 覆盖说明必须把“采集身份 / 缺失段 / 判定边界”带到 AI 面前，
+// 否则“没采到”会被模型写成“没问题”。
+func TestCoverageText(t *testing.T) {
+	sec := sections{
+		"OS":       "centos|7|platform:el7|CentOS Linux 7 (Core)",
+		"COLLECT":  "user: ops\nuid: 1000",
+		"ACCOUNTS": "root|0|/bin/bash|/root",
+		"PROC":     "1 0 root Ss 100 systemd /usr/lib/systemd/systemd",
+	}
+	out := coverageText(sec)
+	for _, want := range []string{"非 root", "uid=1000", "el7", "未采集/为空", "无法判定"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("覆盖说明缺少 %q:\n%s", want, out)
+		}
+	}
+	// 素材必须把覆盖说明放在最前面
+	mat := fuseMaterial(sec)
+	if !strings.HasPrefix(mat, "### 采集覆盖") {
+		t.Fatalf("覆盖说明应在素材最前:\n%.120s", mat)
 	}
 }
 
@@ -279,10 +301,12 @@ func TestAggregateFindings(t *testing.T) {
 			{Module: "审计设施", Level: "warn", Title: "auditd 未运行"},
 			{Module: "进程与文件", Level: "danger", Title: "5 个进程从临时目录运行"},
 		}},
-		{Name: "web-03", Findings: []Finding{
-			{Module: "审计设施", Level: "warn", Title: "auditd 未运行"},
-			{Module: "提权", Level: "danger", Title: "sudoers 有 2 条免密提权授权"},
-		}},
+		{Name: "web-03", Tag: "k8s-worker", Coverage: "非 root 采集（结论不可当正常）；缺失/为空: 失败登录",
+			Findings: []Finding{
+				{Module: "审计设施", Level: "warn", Title: "auditd 未运行"},
+				{Module: "提权", Level: "danger", Title: "sudoers 有 2 条免密提权授权",
+					Evidence: []string{"NOPASSWD: ALL（/etc/sudoers.d/ops）"}},
+			}},
 	}
 	agg := aggregateFindings(hosts)
 
@@ -322,8 +346,11 @@ func TestAggregateFindings(t *testing.T) {
 		t.Fatalf("消息结构不对：%+v", msgs)
 	}
 	body := msgs[1].Content
-	for _, want := range []string{"集群范围（3 台）", "跨机差异", "基线项", "sudoers", "web-03", "依据使用者补充"} {
-		if !strings.Contains(body, want) && want != "依据使用者补充" {
+	for _, want := range []string{
+		"集群范围（3 台）", "采集覆盖", "k8s-worker", "非 root 采集",
+		"跨机差异", "基线项", "sudoers", "NOPASSWD: ALL", "web-03",
+	} {
+		if !strings.Contains(body, want) {
 			t.Fatalf("提示词缺少 %q：\n%s", want, body)
 		}
 	}

@@ -48,7 +48,7 @@ func TestCollectScriptReadOnly(t *testing.T) {
 		"===MESSAGES===", "===AUTHLOG===", "===WTMP===", "===BTMP===", "===WHO===", "===ACCOUNTS===",
 		"===PRIV===", "===FSPRIV===", "===SHADOW===", "===KEYS===", "===HISTORY===", "===CRON===",
 		"===CRONSCRIPTS===", "===ATJOB===", "===TRUST===", "===KERNEL===", "===PKG===", "===RECENT===",
-		"===NETCONN===", "===CONTAINER===",
+		"===NETCONN===", "===K8S===", "===CONTAINER===",
 		"===UNITS===", "===TIMERS===", "===AUTOSTART===", "===RC===", "===SSH===", "===NET===", "===FIREWALL===",
 		"===SELINUX===", "===FAILED===", "===PAM===", "===HARDEN===", "===INTEGRITY===", "===PROC===", "===TMP===",
 	} {
@@ -1143,5 +1143,115 @@ proto=udp port=53 inode=444 uid=0
 		if strings.Contains(dj, bad) {
 			t.Fatalf("不该把 pid %s 列进来：\n%s", bad, dj)
 		}
+	}
+}
+
+// TestOSReleaseParsing 版本解析：新版四段 / 旧版两段 / Alinux、Anolis 的特殊版本号 / CentOS 6 下限。
+func TestOSReleaseParsing(t *testing.T) {
+	cases := []struct {
+		raw   string
+		id    string
+		fam   string
+		major int
+	}{
+		{"rocky|9.4|platform:el9|Rocky Linux 9.4", "rocky", "el9", 9},
+		{"almalinux|8.10|platform:el8|AlmaLinux 8.10", "almalinux", "el8", 8},
+		{"centos|7|platform:el7|CentOS Linux 7 (Core)", "centos", "el7", 7},
+		{"alinux|3|platform:el8|Alibaba Cloud Linux 3 (Soaring Falcon)", "alinux", "el8", 3},
+		{"anolis|23.0|platform:el9|Anolis OS 23", "anolis", "el9", 23},
+		{"rocky|Rocky Linux 9.4", "rocky", "el9", 9}, // 旧版两段
+	}
+	for _, c := range cases {
+		o := parseOSRelease(c.raw)
+		if o.ID != c.id || o.major() != c.major || o.family("") != c.fam {
+			t.Fatalf("%q 解析不对: id=%s major=%d fam=%s", c.raw, o.ID, o.major(), o.family(""))
+		}
+	}
+	if Supported("centos", "centos|6.10|platform:el6|CentOS Linux 6.10") {
+		t.Fatal("CentOS 6 没有 systemd，不应支持")
+	}
+	if !Supported("centos", "centos|7|platform:el7|CentOS Linux 7 (Core)") {
+		t.Fatal("CentOS 7 应支持")
+	}
+}
+
+// TestLifecycleFindings EOL 判定：CentOS 7/8 必须 danger；受支持的 9 与 Rocky 9 不产生噪音。
+func TestLifecycleFindings(t *testing.T) {
+	eol := []string{
+		"centos|7|platform:el7|CentOS Linux 7 (Core)",
+		"centos|8|platform:el8|CentOS Stream 8",
+	}
+	for _, raw := range eol {
+		fs := lifecycleFindings(sections{"OS": raw})
+		if len(fs) != 1 || fs[0].Level != "danger" {
+			t.Fatalf("%q 应判 EOL danger: %+v", raw, fs)
+		}
+	}
+	for _, raw := range []string{
+		"centos|9|platform:el9|CentOS Stream 9",
+		"rocky|9.4|platform:el9|Rocky Linux 9.4",
+		"almalinux|10.0|platform:el10|AlmaLinux 10.0",
+	} {
+		if fs := lifecycleFindings(sections{"OS": raw}); len(fs) != 0 {
+			t.Fatalf("%q 仍在支持期，不应报 EOL: %+v", raw, fs)
+		}
+	}
+	if fs := lifecycleFindings(sections{"OS": "rhel|7.9|platform:el7|Red Hat Enterprise Linux 7.9"}); len(fs) != 1 || fs[0].Level != "warn" {
+		t.Fatalf("RHEL 7 应 warn: %+v", fs)
+	}
+}
+
+// TestPamTally2OnEL7 EL7 用 pam_tally2：认不出来会把已配置的锁定误报成没有，建议命令也要用 authconfig。
+func TestPamTally2OnEL7(t *testing.T) {
+	fs := pamFindings(sections{
+		"OS":  "centos|7|platform:el7|CentOS Linux 7 (Core)",
+		"PAM": "auth required pam_tally2.so deny=5 unlock_time=600",
+	})
+	if len(fs) != 1 || fs[0].Level != "ok" || !strings.Contains(fs[0].Title, "pam_tally2") {
+		t.Fatalf("pam_tally2 应判 ok: %+v", fs)
+	}
+	fs = pamFindings(sections{
+		"OS":  "centos|7|platform:el7|CentOS Linux 7 (Core)",
+		"PAM": "auth sufficient pam_unix.so",
+	})
+	if len(fs) != 1 || !strings.Contains(fs[0].Advice, "authconfig") {
+		t.Fatalf("EL7 的锁定建议应为 authconfig: %+v", fs)
+	}
+}
+
+// TestIntegrityProbe 空输出必须结合探测行：非 root / 超时 / 异常 rc 都不能判 ok。
+func TestIntegrityProbe(t *testing.T) {
+	cases := []struct {
+		name, body, level string
+	}{
+		{"非 root", "probe: uid=1000 rpm=yes\nprobe: flag=--nofiledigest rc=0", "info"},
+		{"rpm 不可用", "probe: uid=0 rpm=no", "info"},
+		{"超时", "probe: uid=0 rpm=yes\nprobe: flag=--nofiledigest rc=124", "warn"},
+		{"rc 异常且无输出", "probe: uid=0 rpm=yes\nprobe: flag=none rc=1", "info"},
+		{"root 完成且无输出", "probe: uid=0 rpm=yes\nprobe: flag=--nofiledigest rc=0", "ok"},
+	}
+	for _, c := range cases {
+		fs := integrityFindings(sections{"INTEGRITY": c.body})
+		if len(fs) != 1 || fs[0].Level != c.level {
+			t.Fatalf("%s 应判 %s: %+v", c.name, c.level, fs)
+		}
+	}
+}
+
+// TestProcFindingsRealExeMarker 采集端真实标题带后缀（--- exe (非标准路径 / 已删除) ---），
+// 精确匹配旧串会让后门判定整段失效 —— 这里锁住真实格式。
+func TestProcFindingsRealExeMarker(t *testing.T) {
+	sec := sections{"PROC": `  900     1 root     Ss     500 sshd     /usr/sbin/sshd -D
+  901     1 root     S       600 kworker  /tmp/.x/kworker -c 1
+--- exe (非标准路径 / 已删除) ---
+901|/tmp/.x/kworker
+902|/usr/bin/python3 (deleted)
+`}
+	fs := procFindings(sec)
+	if findFinding(fs, "进程与文件", "临时目录") == nil {
+		t.Fatalf("应命中 /tmp 运行: %+v", fs)
+	}
+	if findFinding(fs, "进程与文件", "已被删除") == nil {
+		t.Fatalf("应命中已删除二进制: %+v", fs)
 	}
 }
