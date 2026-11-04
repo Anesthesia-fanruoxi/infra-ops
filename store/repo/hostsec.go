@@ -7,6 +7,7 @@ package repo
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 
 	"infra-ops/model"
 	"infra-ops/store"
@@ -166,4 +167,66 @@ func (r *HostsecReportRepo) DeleteFusion(id int64) error {
 		return fmt.Errorf("融合记录不存在")
 	}
 	return nil
+}
+
+// LatestRaw 每台主机最近一次报告的原始摘要（findings 留给 api 层解析——
+// repo 不能反向依赖 api/tool/hostsec 里的 Finding 类型）。
+type LatestRaw struct {
+	HostID    int64
+	ReportID  int64
+	OS        string
+	CreatedAt string
+	Findings  string
+}
+
+// LatestByHost 一次取回所有主机的「最近一次报告」。
+//
+// 列表页进入时就要显示每台的采集状态，逐台查会变成 N 次往返（用户看到的「要点最近才读」），
+// 这里固定两条 SQL：先拿 host→最近 report id，再批量取这些 report 的摘要。
+func (r *HostsecReportRepo) LatestByHost() (map[int64]LatestRaw, error) {
+	out := map[int64]LatestRaw{}
+	rows, err := store.DB.Query(`
+		SELECT h.id, COALESCE((SELECT MAX(id) FROM hostsec_reports WHERE host_id = h.id), 0)
+		FROM hosts h`)
+	if err != nil {
+		return nil, fmt.Errorf("查询最近报告失败: %w", err)
+	}
+	ids := []interface{}{}
+	hostOf := map[int64]int64{}
+	for rows.Next() {
+		var hid, rid int64
+		if err := rows.Scan(&hid, &rid); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if rid > 0 {
+			ids = append(ids, rid)
+			hostOf[rid] = hid
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	q := `SELECT id,os,created_at,findings FROM hostsec_reports WHERE id IN (` + ph + `)`
+	rows2, err := store.DB.Query(q, ids...)
+	if err != nil {
+		return nil, fmt.Errorf("批量读取报告失败: %w", err)
+	}
+	defer rows2.Close()
+	for rows2.Next() {
+		var id int64
+		var os, at, findings string
+		if err := rows2.Scan(&id, &os, &at, &findings); err != nil {
+			return nil, err
+		}
+		hid := hostOf[id]
+		out[hid] = LatestRaw{HostID: hid, ReportID: id, OS: os, CreatedAt: at, Findings: findings}
+	}
+	return out, rows2.Err()
 }

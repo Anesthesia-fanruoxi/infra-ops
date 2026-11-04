@@ -21,7 +21,7 @@ import (
 type importAnalyzeReq struct {
 	Sources      []string          `json:"sources"`
 	Index        string            `json:"index"`
-	Filter       string            `json:"filter"`        // 压缩包内条目过滤（空 = 全部）
+	Filter       string            `json:"filter"` // 压缩包内条目过滤（空 = 全部）
 	Hint         string            `json:"hint"`
 	ExtraSamples []string          `json:"extra_samples"` // 上次导入被跳过的样例：合并进样例集重新生成
 	Definitions  map[string]string `json:"definitions"`

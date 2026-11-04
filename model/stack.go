@@ -8,6 +8,11 @@ type StackVar struct {
 	Type     string   `json:"type,omitempty"` // "bool"=前端渲染开关；"registry"=自建仓库选择器（候选见部署中心，选中接入 hub 镜像源）；空=文本输入
 	Required bool     `json:"required"`
 	Modes    []string `json:"modes,omitempty"` // 空=所有模式
+	// AutoGen 留空时由平台生成并写回参数（随后随运行/实例落库，全节点共享同一个值）：
+	//   "secret32"         —— 32 位强密码（大写+小写+数字+符号）
+	//   "bcrypt:<varName>" —— 取另一个变量里的明文密码算 bcrypt 哈希（Nacos users 表用）
+	// 只能是「一个值要被多台机器共用」的凭据：各节点各自生成会直接导致互相连不上。
+	AutoGen string `json:"auto_gen,omitempty"`
 }
 
 // StackMode 套件内一种固定拓扑。

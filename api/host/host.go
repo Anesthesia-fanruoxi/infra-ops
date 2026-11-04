@@ -52,23 +52,27 @@ func NewHandler(deps Deps) *Handler {
 func (h *Handler) TplRepo() *repo.DeployRepo { return h.tplRepo }
 
 type hostCreateReq struct {
-	Name         string `json:"name"` // 可选；缺省用 IP 作为初始名（巡检后会自动跟随系统主机名）
-	IP           string `json:"ip" binding:"required"`
-	Port         int    `json:"port"`
-	Tag          string `json:"tag"`
-	LegacyRole   string `json:"role"` // deprecated role alias
-	Remark       string `json:"remark"`
-	CredentialID int64  `json:"credential_id" binding:"required"`
+	Name         string   `json:"name"` // 可选；缺省用 IP 作为初始名（巡检后会自动跟随系统主机名）
+	IP           string   `json:"ip" binding:"required"`
+	Port         int      `json:"port"`
+	Tag          string   `json:"tag"`  // 兼容：只传单值时当作唯一标签
+	Tags         []string `json:"tags"` // 多标签（前端下拉多选）
+	TagsJSON     string   `json:"-"`    // 归一后的 JSON 数组，内部用
+	LegacyRole   string   `json:"role"` // deprecated role alias
+	Remark       string   `json:"remark"`
+	CredentialID int64    `json:"credential_id" binding:"required"`
 }
 
 type hostUpdateReq struct {
-	Name         string `json:"name"` // 留空保持原名
-	IP           string `json:"ip" binding:"required"`
-	Port         int    `json:"port"`
-	Tag          string `json:"tag"`
-	LegacyRole   string `json:"role"` // deprecated role alias
-	Remark       string `json:"remark"`
-	CredentialID int64  `json:"credential_id" binding:"required"`
+	Name         string   `json:"name"` // 留空保持原名
+	IP           string   `json:"ip" binding:"required"`
+	Port         int      `json:"port"`
+	Tag          string   `json:"tag"`  // 兼容：只传单值时当作唯一标签
+	Tags         []string `json:"tags"` // 多标签（前端下拉多选）
+	TagsJSON     string   `json:"-"`    // 归一后的 JSON 数组，内部用
+	LegacyRole   string   `json:"role"` // deprecated role alias
+	Remark       string   `json:"remark"`
+	CredentialID int64    `json:"credential_id" binding:"required"`
 }
 
 // List GET /api/v1/hosts
@@ -129,6 +133,7 @@ func (h *Handler) Create(c *gin.Context) {
 	if req.Port == 0 {
 		req.Port = 22
 	}
+	req.TagsJSON, req.Tag = normalizeHostTags(req.Tags, req.Tag)
 	req.Tag = normalizeHostTag(req.Tag, req.LegacyRole)
 	if strings.TrimSpace(req.Name) == "" {
 		req.Name = strings.TrimSpace(req.IP) // 初始名 = IP，巡检后自动跟随系统主机名
@@ -146,6 +151,7 @@ func (h *Handler) Create(c *gin.Context) {
 		IP:           req.IP,
 		Port:         req.Port,
 		Tag:          req.Tag,
+		Tags:         req.TagsJSON,
 		Remark:       req.Remark,
 		CredentialID: req.CredentialID,
 	}
@@ -185,6 +191,7 @@ func (h *Handler) Update(c *gin.Context) {
 	if req.Port == 0 {
 		req.Port = existing.Port
 	}
+	req.TagsJSON, req.Tag = normalizeHostTags(req.Tags, req.Tag)
 	req.Tag = normalizeHostTag(req.Tag, req.LegacyRole)
 	if strings.TrimSpace(req.Name) == "" {
 		req.Name = existing.Name // 留空保持原名
@@ -197,7 +204,7 @@ func (h *Handler) Update(c *gin.Context) {
 		return
 	}
 
-	if err := h.hostRepo.Update(id, req.Name, req.IP, req.Port, req.Tag, req.Remark, req.CredentialID); err != nil {
+	if err := h.hostRepo.Update(id, req.Name, req.IP, req.Port, req.Tag, req.TagsJSON, req.Remark, req.CredentialID); err != nil {
 		if shared.IsDuplicateErr(err) {
 			resp.Fail(c, resp.CodeConflict, "主机已存在（IP:端口 重复，或名称与他人冲突）")
 			return
@@ -297,6 +304,50 @@ func (h *Handler) Test(c *gin.Context) {
 		})
 	}
 	resp.OK(c, result)
+}
+
+// normalizeHostTags 多标签归一：去空白、去重、单个限 24 字、最多 10 个。
+// 返回 (tagsJSON, 主标签)。主标签取第一个 —— 老的单值 tag 列仍然是很多页面的数据源，
+// 必须跟着一起更新，否则「主机安全」等页面看到的还是旧标签。
+func normalizeHostTags(tags []string, fallback string) (string, string) {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(tags))
+	for _, t := range tags {
+		t = strings.TrimSpace(t)
+		if t == "" || seen[t] {
+			continue
+		}
+		if r := []rune(t); len(r) > 24 {
+			t = string(r[:24])
+		}
+		seen[t] = true
+		out = append(out, t)
+		if len(out) >= 10 {
+			break
+		}
+	}
+	// 前端还没传 tags 的老调用方（或脚本）：回落到单值 tag
+	if len(out) == 0 {
+		if f := strings.TrimSpace(fallback); f != "" {
+			out = append(out, f)
+		}
+	}
+	b, _ := json.Marshal(out)
+	primary := "other"
+	if len(out) > 0 {
+		primary = out[0]
+	}
+	return string(b), primary
+}
+
+// Tags GET /api/v1/hosts/tags —— 标签枚举（带主机数），给前端下拉多选。
+func (h *Handler) Tags(c *gin.Context) {
+	list, err := h.hostRepo.TagOptions()
+	if err != nil {
+		resp.Fail(c, resp.CodeInternal, "读取标签失败: "+err.Error())
+		return
+	}
+	resp.OK(c, gin.H{"list": list})
 }
 
 // normalizeHostTag trims a tag and defaults blank values to other.

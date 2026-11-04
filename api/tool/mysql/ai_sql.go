@@ -31,7 +31,8 @@ const sqlPromptHead = `你是 MySQL 查询助手，负责把用户的自然语�
 5. 每条语句末尾都写分号；查询需要限制返回量时加 LIMIT；
 6. 用户提到「今天 / 昨天 / 本周 / 上周 / 最近 N 天 / 本月」这类相对时间时，按上面的当前时间换算成具体值写进 SQL，不要用 CURDATE()、NOW() 这类函数；同一天用「>= 当天 00:00:00 且 < 次日 00:00:00」表达；
 7. 时间条件只有两种写法，跟字段的类型标记走：[date] / [datetime] / [timestamp] 等日期时间类型用字符串字面量（如 '2026-10-09 00:00:00'）；[int 时间戳] 一律换算成毫秒级（13 位）Unix 时间戳数字；没有类型标记时按字段名与说明判断存法，判断为 int 时间戳的同样按毫秒处理；
-8. 只写用户明确提出的条件，不要自行添加用户没提到的过滤（如 is_delete = 0、status = 1），即使是常见业务约定也不要加。
+8. 只写用户明确提出的条件，不要自行添加用户没提到的过滤（如 is_delete = 0、status = 1），即使是常见业务约定也不要加；
+9. 如果给了「抽样数据」，它只用来判断字段的取值格式（枚举值、日期写法、金额精度这类），不要当成全量数据，也不要把某个样例值直接写成过滤条件。
 输出结构：{"sql":"查询语句","tables":["用到的表名"],"explain":"一句话说明这条 SQL 做了什么"}`
 
 const (
@@ -73,6 +74,9 @@ type sqlReply struct {
 type aiSQLReq struct {
 	Schema   string `json:"schema" binding:"required"`
 	Question string `json:"question" binding:"required"`
+	// AllowSample 由前端一次性开关给出：只有它为 true 才读样例行（每表 ≤10 行）。
+	// 授权是「一次一给」，后端不做任何缓存或记忆。
+	AllowSample bool `json:"allow_sample"`
 	// Prev 追加生成的上下文：Question 是最初那个需求（前端固定为首轮原文，不随后续轮次漂移），
 	// SQL 是最近一版生成结果。只带一轮——追加一次基本够用，上下文体积恒定。
 	Prev *aiSQLPrev `json:"prev"`
@@ -219,9 +223,17 @@ func (h *Handler) GenerateSQL(c *gin.Context) {
 	defer trace.done()
 
 	ctx := c.Request.Context()
+	userContent := fmt.Sprintf(sqlUserPrompt, schema, catalogContext(picked), baseQuestion)
+	// 采样：用户明确打开开关才读，只读将要进上下文的这几张表，每表最多 10 行。
+	// 拿不到就照常生成——样例只影响准确度，不该让生成失败。
+	if req.AllowSample {
+		if sampleText := h.sampleForSQL(ctx, conn, picked, schema); sampleText != "" {
+			userContent += "\n" + sampleText
+		}
+	}
 	msgs := []aiopenai.Message{
 		{Role: "system", Content: sqlSystemPrompt(mode)},
-		{Role: "user", Content: fmt.Sprintf(sqlUserPrompt, schema, catalogContext(picked), baseQuestion)},
+		{Role: "user", Content: userContent},
 	}
 	// 追加生成：把上一轮的 SQL 与追加要求接在首轮对话之后（只带一轮，上下文体积恒定）
 	msgs = append(msgs, buildSQLFollowupMessages(req.Prev, schema, question)...)

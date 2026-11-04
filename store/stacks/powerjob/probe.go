@@ -15,9 +15,11 @@ import (
 // 与 kafka / nacos 探活同构：节点容器名带**运行期序号**（powerjob-server-<seq>），
 // 探活上下文（stackkit.ProbeCtx）拿不到该序号 ⇒ 无法预知容器名。因此：
 //   - Containers 返回空 ⇒ 引擎先做通用 compose 状态检查；
-//   - ScriptTail 用 `docker ps` 现取真实容器名（含首节点条件服务 powerjob-mysql），
-//     复用引擎已定义的 inspect_ctr 逐个输出，并探测控制台 HTTP 与 Akka 端口；
+//   - ScriptTail 用 `docker ps` 现取真实容器名，复用引擎已定义的 inspect_ctr
+//     逐个输出，并探测控制台 HTTP 与 Akka 端口；
 //   - ParseSuite 按真实名字分配组件归属，产出「实例 / 版本 / 控制台 / 通信」检查项。
+//
+// 数据库是外部 MySQL（套件不创建实例），本机不再有 mysql 容器可探。
 //
 // 两个数据面探针的由来（对照 node.sh 的就绪判据）：
 //   - 控制台：Spring Boot 起没起来只有 HTTP 可查（容器 running ≠ 应用就绪）；
@@ -26,24 +28,13 @@ import (
 //     但任务无法下发——「看着健康却调不动」的隐蔽形态，必须单独报出。
 
 // 组件归属（探活对话框按组件分页签）。
-const (
-	compPowerjob = "powerjob"
-	compMySQL    = "mysql"
-)
+const compPowerjob = "powerjob"
 
 // ctrLineRE 匹配引擎探活脚本输出的容器状态行（含 ScriptTail 里循环调用的 inspect_ctr）。
 var ctrLineRE = regexp.MustCompile(`(?m)^__IO_CTR__([^=\s]+)__=(.*)$`)
 
-// ctrNameRE 本套件的容器名：powerjob-server-<n>（节点）、powerjob-mysql（首节点条件服务）。
-var ctrNameRE = regexp.MustCompile(`^powerjob-(server-\d+|mysql)$`)
-
-// containerComponent 容器名 → 组件键。
-func containerComponent(name string) string {
-	if name == "powerjob-mysql" {
-		return compMySQL
-	}
-	return compPowerjob
-}
+// ctrNameRE 本套件的容器名：powerjob-server-<n>（节点）。旧版本 powerjob-mysql 已不再创建。
+var ctrNameRE = regexp.MustCompile(`^powerjob-server-(\d+)$`)
 
 // Containers 本机期望容器名：**故意返回空**。
 //
@@ -52,14 +43,14 @@ func containerComponent(name string) string {
 func (d *Driver) Containers(ctx stackkit.ProbeCtx) []string { return nil }
 
 // ScriptTail 追加 PowerJob 专属探活片段：
-//   - 本机 powerjob-server-* / powerjob-mysql 容器逐个 inspect（容器名从 docker ps 现取）；
+//   - 本机 powerjob-server-* 容器逐个 inspect（容器名从 docker ps 现取）；
 //   - 控制台 HTTP 码（000 / 空 = 无响应，由解析端判失败）；
 //   - Akka 端口可达性（host 直通，worker 接入依赖它）。
 func (d *Driver) ScriptTail(ctx stackkit.ProbeCtx) string {
 	port := stackkit.ShellQuote(stackkit.PickParam(ctx.Params, "server_port", "7700"))
 	akka := stackkit.ShellQuote(stackkit.PickParam(ctx.Params, "akka_port", "10086"))
 	var b strings.Builder
-	b.WriteString(`for _pjc in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^powerjob-server-[0-9]+$|^powerjob-mysql$'); do
+	b.WriteString(`for _pjc in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^powerjob-server-[0-9]+$'); do
   inspect_ctr "${_pjc}"
 done
 `)
@@ -85,16 +76,13 @@ func (d *Driver) ParseSuite(ctx stackkit.ProbeCtx, raw string, _ []string) stack
 	hasServer := false
 	image := ""
 	for _, c := range ctrs {
-		comp := containerComponent(c.name)
 		ok, detail, img, _ := stackkit.ParseCtrStateEx(c.name, c.state)
 		out.Checks = append(out.Checks, stackkit.Check{
-			Name: "实例", Component: comp, OK: ok, Detail: c.name + " " + detail,
+			Name: "实例", Component: compPowerjob, OK: ok, Detail: c.name + " " + detail,
 		})
-		if comp == compPowerjob {
-			hasServer = true
-			if image == "" {
-				image = img
-			}
+		hasServer = true
+		if image == "" {
+			image = img
 		}
 	}
 	if image != "" {

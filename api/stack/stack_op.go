@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 
-	"infra-ops/api/deploy"
 	"infra-ops/model"
 	"infra-ops/store"
 	"infra-ops/store/stackkit"
@@ -129,7 +128,7 @@ func (h *stackHandler) runPhaseScaleOut(runID int64, mode string, d stackkit.Dri
 		params["replicas"] = "0"
 	}
 	varsJSON := stackVarsJSON(d.Blueprint(), mode)
-	rendered, rerr := deploy.RenderScript(script, varsJSON, privatizeImages(params))
+	rendered, rerr := h.renderStackScript(script, varsJSON, params)
 	if rerr != nil {
 		leader.BootstrapStatus = "failed"
 		leader.Status = "failed"

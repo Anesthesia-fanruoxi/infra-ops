@@ -1,7 +1,7 @@
 {
   "key": "nacos",
   "name": "Nacos",
-  "description": "一次成型部署 Nacos 集群。指定一台引导节点，首节点自动部署 MySQL 并初始化 nacos 库，其余节点经 NACOS_SERVERS（全节点 ip:port）组集群；host 网络，控制台/gRPC 端口直通宿主机。",
+  "description": "一次成型部署 Nacos 集群。集群必须指定一个已有的 MySQL（平台不会自动创建 MySQL 实例），只需提供连接地址；平台会用该连接的管理员账号自动建库、建应用账号并初始化 nacos 表结构。指定一台引导节点，其余节点经 NACOS_SERVERS（全节点 ip:port）组集群；host 网络，控制台/gRPC 端口直通宿主机。",
   "requires_docker": true,
   "category": "service",
   "ha_support": false,
@@ -9,9 +9,9 @@
     {
       "key": "cluster",
       "label": "集群",
-      "description": "1 引导节点（含 MySQL）+ N 成员，全节点写同一 MySQL，NACOS_SERVERS 自动枚举全部节点，NACOS_AUTH_TOKEN 全节点一致。",
+      "description": "1 引导节点（初始化库表）+ N 成员，全节点写同一个外部 MySQL（地址必填），NACOS_SERVERS 自动枚举全部节点，NACOS_AUTH_TOKEN 全节点一致。",
       "min_hosts": 1,
-      "host_hint": "至少 1 台；多节点请指定一台引导节点（首台自动部署共享 MySQL）",
+      "host_hint": "至少 1 台；多节点请指定一台引导节点（由它初始化 nacos 表结构）",
       "has_bootstrap": false,
       "assign_master": true,
       "default_home_dir": "/data/nacos"
@@ -32,33 +32,70 @@
     },
     {
       "name": "nacos_token",
-      "label": "Nacos Auth Token（≥32 字符，全节点一致）",
-      "default": "nacos-cluster-auth-token-0123456789abcdef",
+      "label": "Nacos Auth Token（留空自动生成 32 位）",
+      "default": "",
+      "required": false,
+      "auto_gen": "secret32"
+    },
+    {
+      "name": "db_conn",
+      "label": "MySQL 连接（选平台连接，留空则手动填写地址）",
+      "default": "",
+      "type": "mysql",
+      "required": false
+    },
+    {
+      "name": "db_host",
+      "label": "MySQL 地址（host[:port]）",
+      "default": "",
       "required": true
     },
     {
+      "name": "db_port",
+      "label": "MySQL 端口（自动带出，默认 3306）",
+      "default": "3306",
+      "type": "hidden",
+      "required": true
+    },
+    {
+      "name": "db_admin_user",
+      "label": "MySQL 管理员账号（自动建库/建账号用）",
+      "default": "root",
+      "required": false
+    },
+    {
+      "name": "db_admin_password",
+      "label": "MySQL 管理员密码（复用平台连接时自动带出）",
+      "default": "",
+      "required": false
+    },
+    {
       "name": "db_username",
-      "label": "数据库用户名",
+      "label": "Nacos 数据库账号",
       "default": "nacos",
       "required": true
     },
     {
       "name": "db_password",
-      "label": "数据库密码",
+      "label": "Nacos 数据库密码（留空自动生成 32 位）",
       "default": "",
-      "required": true
+      "required": false,
+      "auto_gen": "secret32"
     },
     {
-      "name": "db_host",
-      "label": "外部 MySQL 地址（host[:port]，留空自动在首节点部署）",
+      "name": "console_password",
+      "label": "Nacos 控制台密码（账号 nacos，留空自动生成）",
       "default": "",
-      "required": false
+      "required": false,
+      "auto_gen": "secret32"
     },
     {
-      "name": "mysql_image",
-      "label": "MySQL 镜像（自动部署时用）",
-      "default": "mysql:8.0",
-      "required": true
+      "name": "console_password_hash",
+      "label": "控制台密码哈希（自动生成，无需填写）",
+      "default": "",
+      "type": "hidden",
+      "required": false,
+      "auto_gen": "bcrypt:console_password"
     },
     {
       "name": "image_registry",

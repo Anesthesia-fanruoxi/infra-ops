@@ -49,10 +49,12 @@ window.MySQLWorkbench = {
           :title="'编辑器里选中了 ' + selLines + ' 行，本次只执行这一段'">已选 {{ selLines }} 行</span>
         <el-button text :disabled="running" @click="openImport"><el-icon style="margin-right:4px"><Upload /></el-icon>导入</el-button>
         <el-button text :disabled="running || !sql.trim()" @click="openExport"><el-icon style="margin-right:4px"><Download /></el-icon>导出</el-button>
-        <!-- 执行中才出现：慢 SQL 不想等了直接中断，不用等后端超时 -->
-        <el-button v-if="running" text type="danger" :loading="canceling" @click="cancelSql()">取消</el-button>
+        <!-- 执行中才出现：不设客户端超时，跑多久由 MySQL 决定，等不下去就点「取消执行」 -->
+        <span v-if="running" class="mysql-run-tip" title="执行没有超时限制，可以随时取消">执行中 {{ runElapsed }}s</span>
+        <el-button v-if="running" text type="danger" :loading="canceling" @click="cancelSql()">取消执行</el-button>
         <!-- mousedown.prevent：点执行时别把焦点从编辑器抢走，否则选区高亮消失，看起来像「选中丢了」 -->
-        <el-button type="primary" :loading="running" @mousedown.prevent @click="runSql(false)">{{ runLabel }}<span class="mysql-kbd">Ctrl+Enter</span></el-button>
+        <el-button type="primary" :loading="running" @mousedown.prevent @click="runSql(false)"
+          title="执行不设超时，跑多久由 MySQL 决定；中途可点「取消执行」">{{ runLabel }}<span class="mysql-kbd">Ctrl+Enter</span></el-button>
       </div>
       <textarea ref="editor" class="mysql-editor" v-model="sql" spellcheck="false"
         :style="editorStyle"
@@ -110,6 +112,9 @@ window.MySQLWorkbench = {
       // 上一次 AI 追加进编辑器的那一段：AI 面板「追加生成」要按它做原位替换（见 onUseSQL）
       lastAiSQL: '',
       running: false,
+      // 本次执行已耗时（秒）：执行没有超时，长 DDL 要靠这个让人看出「还在跑」而不是卡死
+      runElapsed: 0,
+      runTimer: null,
       // 正在发取消请求（防重复点；中断是毫秒级，只是兜个竞态）
       canceling: false,
       // 运行模式：连接之后自行管控，初值取连接配置里的默认模式，随后以服务端状态为准
@@ -176,6 +181,7 @@ window.MySQLWorkbench = {
   beforeUnmount() {
     if (this.onSelChange) document.removeEventListener('selectionchange', this.onSelChange)
     this.onSelChange = null
+    this.stopRunTimer()
     window.removeEventListener('resize', this.onWindowResize)
     // 拖到一半切走连接：把全局光标锁与监听一起收掉，别让整页卡在 row-resize
     this.endResize()
@@ -372,22 +378,23 @@ window.MySQLWorkbench = {
       this.lastRunSql = ''
       this.error = ''
       this.running = true
+      this.startRunTimer()
       let r
       try {
-        // timeout 覆盖全局 15s：慢 SQL 由后端超时兜底，前端保持挂起不提前断线，
-        // 执行中才有机会点「取消」把服务端那条查询真正掐掉
+        // timeout 覆盖全局 15s：执行没有客户端超时（跑多久由 MySQL 侧决定），
+        // 前端保持挂起不断线，执行中随时可以点「取消执行」让服务端 KILL QUERY
         r = await api.post('/mysql/' + this.conn.id + '/query', {
           sql: text,
           schema: this.schema,
           limit: 1000,
           confirmed: !!confirmed
         }, { timeout: 0 })
-      } catch (e) { this.running = false; return }
+      } catch (e) { this.finishRun(); return }
 
       if (!r || r.code !== 0) {
         const msg = r?.message || '执行失败'
         this.result = null
-        this.running = false
+        this.finishRun()
         // 「取消」不是故障：后端中断成功也回这条文案，轻提示即可、不落红色错误框
         if (msg.indexOf('已取消') >= 0) { this.error = ''; ElMessage.info(msg); return }
         this.error = msg
@@ -397,7 +404,7 @@ window.MySQLWorkbench = {
       // 门禁：服务端判出这条不能直接执行（判断 1 会话模式 × 判断 2 语句类型），
       // 先回 need_confirm，用户确认后带 confirmed 重发；只读模式下的确认仅放行本次。
       if (r.data && r.data.need_confirm) {
-        this.running = false
+        this.finishRun()
         if (await this.confirmGate(r.data)) this.runSql(true, text)
         return
       }
@@ -405,10 +412,24 @@ window.MySQLWorkbench = {
       this.result = r.data
       this.lastRunSql = text
       this.error = ''
-      this.running = false
+      this.finishRun()
       if (this.result && this.result.sql_type === 'DDL') this.reloadTree() // 结构可能已变，刷新库表树
     },
-    // 取消慢 SQL：通知后端中断本连接正在执行的查询；挂起的 /query 会立刻
+    // 执行计时：没有客户端超时，界面上就得能看出「还在跑、跑了多久」
+    startRunTimer() {
+      this.stopRunTimer()
+      this.runElapsed = 0
+      this.runTimer = setInterval(() => { this.runElapsed += 1 }, 1000)
+    },
+    stopRunTimer() {
+      if (this.runTimer) { clearInterval(this.runTimer); this.runTimer = null }
+    },
+    // 收尾统一走这里：running 复位与计时器一起收，避免漏掉某条 return 让秒数继续跳
+    finishRun() {
+      this.running = false
+      this.stopRunTimer()
+    },
+    // 取消慢 SQL：服务端先在 MySQL 侧 KILL QUERY 中断语句，挂起的 /query 会立刻
     // 以「已取消执行」返回，由上面 runSql 的取消分支收尾（轻提示、复位 running）
     async cancelSql() {
       if (!this.running || this.canceling) return

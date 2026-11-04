@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>measure · MySQL DDL 复制</title>
+  <link rel="stylesheet" href="../template/static/vendor/element-plus.css">
+  <link rel="stylesheet" href="../template/static/style.css">
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { background: #F4F6FA; }
+    #app { height: 100%; display: flex; flex-direction: column; padding: 16px 20px; box-sizing: border-box; }
+    #app > div { flex: 1; min-height: 0; }
+    #out {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 999999;
+      margin: 0; padding: 8px 12px; background: #111827; color: #A7F3D0;
+      font: 12.5px/1.5 Consolas, Menlo, monospace; white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <pre id="out">pending</pre>
+
+  <script src="../template/static/vendor/vue.global.prod.js"></script>
+  <script src="../template/static/vendor/element-plus.min.js"></script>
+  <script src="../template/static/vendor/element-plus-icons-vue.min.js"></script>
+  <script src="../template/static/vendor/element-plus-zh-cn.min.js"></script>
+  <script src="../template/static/clipboard.js"></script>
+  <script src="../template/static/sql_highlight.js"></script>
+  <script src="../template/static/pages/mysql_table_detail.js"></script>
+
+  <script>
+window.onerror = function (msg, src, line, col) {
+  const o = document.getElementById('out')
+  if (o) o.textContent = 'JS ERROR: ' + msg + ' @' + line + ':' + col
+  return false
+}
+
+const DDL = [
+  'CREATE TABLE `orders` (',
+  '  `id` bigint NOT NULL AUTO_INCREMENT,',
+  '  `user_id` bigint NOT NULL,',
+  '  `amount` decimal(12,2) NOT NULL DEFAULT \'0.00\',',
+  '  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,',
+  '  PRIMARY KEY (`id`),',
+  '  KEY `idx_user` (`user_id`)',
+  ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci'
+].join('\n')
+
+window.api = {
+  get(url) {
+    if (/\/table$/.test(url)) {
+      return Promise.resolve({
+        code: 0,
+        data: {
+          status: { engine: 'InnoDB', collation: 'utf8mb4_0900_ai_ci', rows: 12345 },
+          columns: [], indexes: [], ddl: DDL, ddl_error: ''
+        }
+      })
+    }
+    return Promise.resolve({ code: 0, data: {} })
+  }
+}
+
+// 记录 ElMessage 调用（不覆盖 copyText，测真实实现：重点是「点了必须有反馈」）
+let TOAST = null
+window.ElMessage = Object.assign(function () {}, {
+  success: m => { TOAST = { type: 'success', msg: m } },
+  warning: m => { TOAST = { type: 'warning', msg: m } },
+  error: m => { TOAST = { type: 'error', msg: m } }
+})
+
+const app = Vue.createApp({
+  template: '<div><mysql-table-detail :conn="{id:1}" schema="shop" table="orders" ref="d" /></div>',
+  components: { 'mysql-table-detail': window.MySQLTableDetail },
+  mounted() {
+    setTimeout(() => {
+      const d = this.$refs.d
+      window.__detail = d
+      // 表详情组件不自动加载（工作台在点表时调 load），量台必须显式触发
+      if (d) { d.load(); d.sub = 'ddl' }
+    }, 300)
+  }
+})
+app.use(ElementPlus)
+app.mount('#app')
+
+setTimeout(() => {
+  const d = window.__detail
+  const bar = document.querySelector('.mysql-ddl-bar')
+  const meta = document.querySelector('.mysql-ddl-meta')
+  const pre = document.querySelector('.mysql-ddl-pane pre')
+  const btn = document.querySelector('.mysql-ddl-bar button')
+  const fails = []
+
+  if (!bar) fails.push('DDL 顶部栏没渲染')
+  if (!meta) fails.push('缺少体量信息')
+  else {
+    const t = meta.textContent.trim()
+    // 8 行建表语句 / 字符数与 mock 一致
+    if (t.indexOf('8 行') < 0) fails.push('行数不对：' + t)
+    if (t.indexOf(DDL.length + ' 字符') < 0) fails.push('字符数不对：' + t)
+  }
+  if (!pre) fails.push('DDL 正文没渲染')
+  else {
+    if (pre.textContent.indexOf('CREATE TABLE') < 0) fails.push('正文内容不对')
+    // 语法高亮：关键字/类型/字符串都要有着色 span，且**文本内容不能变**（只加标签不改字）
+    const kws = pre.querySelectorAll('.sql-k')
+    const tys = pre.querySelectorAll('.sql-t')
+    const strs = pre.querySelectorAll('.sql-s')
+    if (!kws.length) fails.push('没有关键字高亮（.sql-k）')
+    if (!tys.length) fails.push('没有类型高亮（.sql-t）')
+    if (!strs.length) fails.push('没有字符串高亮（.sql-s）')
+    if (pre.textContent.trim() !== DDL.trim()) {
+      fails.push('高亮改变了原文内容（复制会拿到错的内容）')
+    }
+    if (kws.length && kws[0].textContent.toUpperCase() !== 'CREATE') {
+      fails.push('第一个关键字不是 CREATE：' + kws[0].textContent)
+    }
+  }
+  if (!btn) fails.push('缺少「复制 DDL」按钮')
+
+  if (btn) {
+    // headless 里 execCommand 没有用户手势会返回 false；模拟成功，用来验证「成功提示」的文案
+    document.execCommand = function () { return true }
+    btn.click()
+    // 复制路径是异步的（clipboard API 或超时兜底），延时再判定
+    setTimeout(function () {
+      if (!TOAST) fails.push('点击复制没有任何提示（静默失败）')
+      else if (TOAST.type === 'error') fails.push('复制报错：' + TOAST.msg)
+      else if (TOAST.type === 'success') {
+        // 只要求「有成功提示」；字符数按用户要求去掉（不参与判定）
+        if (!/复制|成功/.test(TOAST.msg)) fails.push('成功提示文案不对：' + TOAST.msg)
+        if (/字符/.test(TOAST.msg)) fails.push('提示里不该再出现字符数：' + TOAST.msg)
+      } else if (!/失败|不支持/.test(TOAST.msg)) {
+        fails.push('失败提示没说清原因：' + TOAST.msg)
+      }
+      finishCheck(fails, meta, pre)
+    }, 1200)
+    return
+  }
+  finishCheck(fails, meta, pre)
+
+  function finishCheck() {
+  // 元信息与正文都不该溢出容器（长 DDL 要能自己滚）
+  if (pre && pre.scrollHeight > pre.clientHeight && getComputedStyle(pre).overflowY === 'visible') {
+    fails.push('DDL 过长但没有滚动条')
+  }
+
+  document.getElementById('out').textContent =
+    'viewport=' + window.innerWidth + 'x' + window.innerHeight +
+    '  meta=' + (meta ? meta.textContent.trim() : '-') +
+    '  toast=' + (TOAST ? TOAST.type + ':' + TOAST.msg : 'none') +
+    '  hl=' + document.querySelectorAll('.mysql-sql .sql-k').length + 'kw/' +
+    document.querySelectorAll('.mysql-sql .sql-t').length + 'ty' + '\n' +
+    (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：DDL 复制与体量信息符合预期')
+  }
+}, 1500)
+  </script>
+</body>
+</html>

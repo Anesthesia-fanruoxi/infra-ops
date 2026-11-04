@@ -24,6 +24,7 @@ type orchHandler struct {
 	tplRepo   *repo.DeployRepo
 	hostRepo  *repo.HostRepo
 	credRepo  *repo.CredentialRepo
+	mysqlRepo *repo.MySQLRepo // 部署模板步骤渲染前展开「选择的平台 MySQL 连接」
 	cryptoS   *icrypto.Service
 	sshC      *sshx.Client
 	bus       *eventbus.Bus
@@ -31,10 +32,10 @@ type orchHandler struct {
 }
 
 func NewOrchHandler(repo *repo.OrchestrationRepo, tplRepo *repo.DeployRepo, hostRepo *repo.HostRepo,
-	credRepo *repo.CredentialRepo, cryptoS *icrypto.Service, sshC *sshx.Client,
+	credRepo *repo.CredentialRepo, mysqlRepo *repo.MySQLRepo, cryptoS *icrypto.Service, sshC *sshx.Client,
 	bus *eventbus.Bus, logRepo *repo.OrchestrationLogRepo) *orchHandler {
 	return &orchHandler{repo: repo, tplRepo: tplRepo, hostRepo: hostRepo, credRepo: credRepo,
-		cryptoS: cryptoS, sshC: sshC, bus: bus, logRepo: logRepo}
+		mysqlRepo: mysqlRepo, cryptoS: cryptoS, sshC: sshC, bus: bus, logRepo: logRepo}
 }
 
 // ---------- 定义 CRUD ----------

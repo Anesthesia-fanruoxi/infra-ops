@@ -19,7 +19,7 @@
           {
             "comp": "nacos",
             "role": "boot",
-            "label": "引导节点（MySQL + Nacos）",
+            "label": "引导节点（初始化 nacos 库表）",
             "source": "manual"
           }
         ]
@@ -55,16 +55,12 @@
         ]
       }
     ],
-    "masters": null
+    "masters": null,
+    "warnings": [
+      "尚未指定 MySQL 地址：集群部署必须使用已有 MySQL（平台不会自动创建实例）"
+    ]
   },
   "services": [
-    {
-      "host_id": 1201,
-      "service_name": "MySQL（nacos 库）",
-      "url": "jdbc:mysql://10.0.4.1:3306/nacos",
-      "web": false,
-      "instance_id": 0
-    },
     {
       "host_id": 1201,
       "service_name": "Nacos 控制台",
@@ -113,12 +109,6 @@
       "component": "nacos",
       "url": "http://10.0.4.1:8848/nacos/",
       "role": "master"
-    },
-    {
-      "name": "MySQL（nacos 库）",
-      "component": "mysql",
-      "url": "jdbc:mysql://10.0.4.1:3306/nacos",
-      "role": "db"
     },
     {
       "name": "Nacos 控制台",

@@ -15,6 +15,7 @@ import (
 	"infra-ops/common/sysutil"
 	"infra-ops/model"
 	"infra-ops/store/repo"
+	"infra-ops/store/setting"
 )
 
 // Probe 巡检服务。
@@ -24,6 +25,7 @@ type Probe struct {
 	cryptoS     *crypto.Service
 	sshC        *sshx.Client
 	bus         *eventbus.Bus
+	settings    *setting.SettingsRepo // 自动探活总开关（设置页）
 	intervalSec int
 	concurrency int
 	stopCh      chan struct{}
@@ -36,6 +38,7 @@ type Deps struct {
 	CryptoS     *crypto.Service
 	SSHC        *sshx.Client
 	Bus         *eventbus.Bus
+	Settings    *setting.SettingsRepo
 	IntervalSec int
 	Concurrency int
 }
@@ -48,6 +51,7 @@ func New(deps Deps) *Probe {
 		cryptoS:     deps.CryptoS,
 		sshC:        deps.SSHC,
 		bus:         deps.Bus,
+		settings:    deps.Settings,
 		intervalSec: deps.IntervalSec,
 		concurrency: deps.Concurrency,
 		stopCh:      make(chan struct{}),
@@ -70,7 +74,9 @@ func (p *Probe) Stop() {
 }
 
 func (p *Probe) loop() {
-	p.runOnce()
+	if p.autoEnabled() {
+		p.runOnce()
+	}
 	ticker := time.NewTicker(time.Duration(p.intervalSec) * time.Second)
 	defer ticker.Stop()
 	for {
@@ -78,9 +84,22 @@ func (p *Probe) loop() {
 		case <-p.stopCh:
 			return
 		case <-ticker.C:
+			// 每轮都读一次开关：设置页关掉「自动探活」后，下一轮就不再打主机，
+			// 但循环本身保留，重新打开无需重启应用。
+			if !p.autoEnabled() {
+				continue
+			}
 			p.runOnce()
 		}
 	}
+}
+
+// autoEnabled 后台自动探活是否启用；未装配设置仓储时按启用处理（保持旧行为）。
+func (p *Probe) autoEnabled() bool {
+	if p.settings == nil {
+		return true
+	}
+	return p.settings.AutoProbeEnabled()
 }
 
 func (p *Probe) runOnce() {

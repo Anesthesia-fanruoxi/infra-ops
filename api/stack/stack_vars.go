@@ -1,8 +1,12 @@
 package stack
 
 import (
+	"crypto/rand"
 	"encoding/json"
+	"math/big"
 	"strings"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"infra-ops/api/deploy"
 	"infra-ops/api/shared"
@@ -43,6 +47,19 @@ func isImageParam(k string) bool {
 	return k == "image" || strings.HasPrefix(k, "image_") || strings.HasSuffix(k, "_image")
 }
 
+// renderStackScript 渲染节点脚本：先把参数加工好（镜像前缀改写 + 平台 MySQL 连接展开），
+// 再交给部署模板引擎替换占位符。
+//
+// MySQL 连接只在这一层展开：蓝图里 db_conn 存的是平台连接 ID（会落库），
+// 密码在渲染期的临时副本里，不写回任务参数，也不经过前端。
+func (h *stackHandler) renderStackScript(script string, varsJSON json.RawMessage, params map[string]string) (string, error) {
+	p, err := shared.ApplyMySQLConn(privatizeImages(params), h.mysqlRepo, h.cryptoS)
+	if err != nil {
+		return "", err
+	}
+	return deploy.RenderScript(script, varsJSON, p)
+}
+
 // trimRegistryPrefix 去掉镜像地址中已存在的 registry 段（首段含 . 或 : 即视为 registry），
 // 保证前缀重复应用时不会叠加成 a:5000/a:5000/img。
 func trimRegistryPrefix(img string) string {
@@ -51,6 +68,91 @@ func trimRegistryPrefix(img string) string {
 		return parts[1]
 	}
 	return img
+}
+
+// 密码字符集。符号集刻意避开 ' " \ $ ` : # 空格 和 & ：
+//
+//	带单引号 → SQL 字面量要转义；带双引号/$/` → shell 双引号里会被展开；
+//	带冒号/# → YAML 里可能被当成结构或注释；带 & → sed 替换串里代表整个匹配。
+//	这个密码最终会同时出现在 SQL、docker compose 的 KEY=VALUE、shell 双引号三处，
+//	任何一处需要转义都是隐患，所以直接在字符集上排除。
+const (
+	secretUpper = "ABCDEFGHJKLMNPQRSTUVWXYZ"  // 去掉 I O（易与 1 0 混）
+	secretLower = "abcdefghijkmnopqrstuvwxyz" // 去掉 l
+	secretDigit = "23456789"                  // 去掉 0 1
+	secretSym   = "!@%^*-_+=."
+	secretAll   = secretUpper + secretLower + secretDigit + secretSym
+	secretLen   = 32
+)
+
+// genSecret32 生成 32 位强密码：大写 / 小写 / 数字 / 符号各至少一个。
+//
+// 用 crypto/rand 而不是 math/rand：这是数据库与控制台的口令，
+// 可预测的随机数等于没有口令。
+func genSecret32() (string, error) {
+	pick := func(set string) (byte, error) {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(set))))
+		if err != nil {
+			return 0, err
+		}
+		return set[n.Int64()], nil
+	}
+	out := make([]byte, 0, secretLen)
+	// 先保证四类各一个，剩下补齐：纯随机在 32 位里漏掉某一类的概率不低
+	for _, set := range []string{secretUpper, secretLower, secretDigit, secretSym} {
+		c, err := pick(set)
+		if err != nil {
+			return "", err
+		}
+		out = append(out, c)
+	}
+	for len(out) < secretLen {
+		c, err := pick(secretAll)
+		if err != nil {
+			return "", err
+		}
+		out = append(out, c)
+	}
+	// 打乱：前四位固定为「大写/小写/数字/符号」会让密码有可识别的规律
+	for i := len(out) - 1; i > 0; i-- {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+		if err != nil {
+			return "", err
+		}
+		j := int(n.Int64())
+		out[i], out[j] = out[j], out[i]
+	}
+	return string(out), nil
+}
+
+// fillAutoGenVars 为声明了 AutoGen 且留空的变量生成值。
+//
+// 必须在参数定稿、写库之前调用：生成结果随运行与实例落库，
+// 之后每台主机渲染脚本都用同一个值 —— 各节点各自随机会让集群直接连不上。
+func fillAutoGenVars(bp model.StackBlueprint, params map[string]string) {
+	vars := make([]model.StackVar, 0, len(bp.SharedVars)+len(bp.HostVars))
+	vars = append(vars, bp.SharedVars...)
+	vars = append(vars, bp.HostVars...)
+	for _, v := range vars {
+		if v.AutoGen == "" || strings.TrimSpace(params[v.Name]) != "" {
+			continue
+		}
+		switch {
+		case v.AutoGen == "secret32":
+			if s, err := genSecret32(); err == nil {
+				params[v.Name] = s
+			}
+		case strings.HasPrefix(v.AutoGen, "bcrypt:"):
+			// 声明顺序很重要：被引用的明文变量必须排在前面（见蓝图里的排列）
+			src := strings.TrimSpace(params[strings.TrimPrefix(v.AutoGen, "bcrypt:")])
+			if src == "" {
+				continue
+			}
+			if h, err := bcrypt.GenerateFromPassword([]byte(src), bcrypt.DefaultCost); err == nil {
+				params[v.Name] = string(h)
+			}
+		}
+	}
 }
 
 // applyRuntimeVars 补齐「未在蓝图变量里声明」的运行期占位符（{{key}} 字面量替换）。
@@ -164,7 +266,7 @@ func stackVarsJSON(bp model.StackBlueprint, mode string) json.RawMessage {
 			if len(v.Modes) > 0 && !stackVarInMode(v.Modes, mode) {
 				continue
 			}
-			vars = append(vars, deploy.TplVar{Name: v.Name, Label: v.Label, Default: v.Default, Required: v.Required})
+			vars = append(vars, deploy.TplVar{Name: v.Name, Label: v.Label, Default: v.Default, Required: v.Required, Type: v.Type})
 		}
 	}
 	add(bp.SharedVars)

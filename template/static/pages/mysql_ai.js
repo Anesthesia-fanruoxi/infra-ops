@@ -45,6 +45,12 @@ window.MySQLAI = {
       </el-select>
       <span class="mysql-ai-catalog-label">语义目录</span>
       <b :class="catalogCount ? 'is-ok' : 'is-empty'">{{ catalogCount }} 张表</b>
+      <!-- 一次性授权：打开后这一次生成会读每表最多 10 行样例，发出去就自动关回 -->
+      <span class="mysql-ai-sample" :class="{ 'is-on': allowSample }"
+        title="开启后，本次生成会读取每张表最多 10 行样例（用于看清取值格式，如状态码、日期写法）；只能用一次，发出请求后自动关闭">
+        <el-switch v-model="allowSample" size="small" />
+        <span class="mysql-ai-sample-label">允许采样</span>
+      </span>
       <span class="mysql-ai-spacer"></span>
       <el-button size="small" text :disabled="!db" title="勾选要生成目录的库；表结构没变会自动跳过，不重复花 token" @click="openGenDialog('gen')">生成</el-button>
       <el-button size="small" text :disabled="!db" v-if="catalogCount" title="强制重新归纳（结构没变也重新生成）" @click="openGenDialog('rebuild')">重建</el-button>
@@ -225,6 +231,8 @@ window.MySQLAI = {
       // 流式草稿：模型边生成边展示的 sql / explain 增量（生成完成后自动追加进编辑器，草稿即收）
       draftSql: '', draftExplain: '', draftLoading: false,
       catalogCount: 0, catalogMsg: '', catalogOpen: false, error: '',
+      // 允许采样：一次性开关。打开 → 本次请求带 allow_sample → 发出即置回 false
+      allowSample: false,
       // 连接级目录概况：connTotal = 全连接缓存条数（0 = 提示「当前没有缓存语义目录」）；schemaCounts = 每库条数
       connTotal: 0, schemaCounts: {},
       // 生成弹框：生成 / 重建 / 批量生成共用（genMode 决定口径：rebuild = 强制重算；
@@ -401,13 +409,16 @@ window.MySQLAI = {
       const title = mode === '生成' ? '开始生成语义目录？' : mode === '重建' ? '开始重建语义目录？'
         : mode === '重试' ? '重试失败的库？' : '补齐未完成的库？'
       try {
-        await this.$confirm('即将为 ' + names + ' ' + phrase + '。任务在后台运行，可随时停止，已完成的会保留。',
+        await this.$confirm('即将为 ' + names + ' ' + phrase + '。任务在后台运行，可随时停止，已完成的会保留。'
+          + (this.allowSample ? '\n\n本次已开启「允许采样」：会读取每张表最多 10 行样例（开关随后自动关闭）。' : ''),
           title, { type: 'warning', confirmButtonText: '开始' + mode, cancelButtonText: '取消' })
       } catch (e) { return } // 用户取消：不启动、不花 token
       this.genFailed = 0
       this.genStopped = false
+      const allowSample = this.allowSample
+      if (allowSample) this.allowSample = false // 同上：一次性授权，提交即失效
       try {
-        const r = await api.post('/mysql/' + this.conn.id + '/ai/catalog/task', { schemas: picked, force: this.genMode === 'rebuild' })
+        const r = await api.post('/mysql/' + this.conn.id + '/ai/catalog/task', { schemas: picked, force: this.genMode === 'rebuild', allow_sample: allowSample })
         if (r.code === 0 && r.data && r.data.task) {
           this.setGenTask(r.data.task)
           if (r.data.started) {
@@ -542,7 +553,9 @@ window.MySQLAI = {
       this.draftExplain = ''
       this.draftLoading = true
 
-      const body = { schema: this.db, question: q }
+      const body = { schema: this.db, question: q, allow_sample: this.allowSample }
+      // 一次性：请求一发出去就关掉，免得下一次生成悄悄带着授权
+      if (this.allowSample) this.allowSample = false
       if (usePrev) body.prev = {
         schema: this.db, question: this.base, sql: this.prev.sql,
         tables: this.prev.tables, explain: this.prev.explain

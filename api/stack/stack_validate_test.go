@@ -75,26 +75,26 @@ func TestMergeStackParamsNewStacks(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 	nc := store.FindBuiltinStack("nacos").Blueprint()
-	got, err = mergeStackParams(nc, "cluster", map[string]string{"db_password": "p"}, nil, "/data/nacos")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got["port"] != "8848" || got["mysql_image"] != "mysql:8.0" || got["db_host"] != "" {
-		t.Fatalf("%v", got)
-	}
+	// 集群必须指定已有 MySQL：db_host 必填，不再有 mysql_image / root_password 这类自建参数
 	got, err = mergeStackParams(nc, "cluster", map[string]string{"db_password": "p", "db_host": "10.0.0.9:3307"}, nil, "/data/nacos")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got["db_host"] != "10.0.0.9:3307" {
+	if got["port"] != "8848" || got["db_host"] != "10.0.0.9:3307" {
 		t.Fatalf("%v", got)
 	}
+	if _, ok := got["mysql_image"]; ok {
+		t.Fatalf("不应再有自建 MySQL 镜像参数: %v", got)
+	}
+	if _, err := mergeStackParams(nc, "cluster", map[string]string{"db_password": "p"}, nil, "/data/nacos"); err == nil {
+		t.Fatal("缺少 MySQL 地址时应校验失败，而不是退化成自动部署")
+	}
 	pj := store.FindBuiltinStack("powerjob").Blueprint()
-	got, err = mergeStackParams(pj, "cluster", map[string]string{"db_password": "p"}, nil, "/data/powerjob")
+	got, err = mergeStackParams(pj, "cluster", map[string]string{"db_password": "p", "db_host": "10.0.0.9:3307"}, nil, "/data/powerjob")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got["server_port"] != "7700" || got["akka_port"] != "10086" || got["db_host"] != "" {
+	if got["server_port"] != "7700" || got["akka_port"] != "10086" || got["db_host"] != "10.0.0.9:3307" {
 		t.Fatalf("%v", got)
 	}
 }

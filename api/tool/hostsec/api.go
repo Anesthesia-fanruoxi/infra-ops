@@ -9,6 +9,7 @@
 package hostsec
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -213,6 +214,37 @@ func (h *Handler) ReportList(c *gin.Context) {
 		rows = []model.HostsecReport{}
 	}
 	resp.OK(c, gin.H{"list": rows})
+}
+
+// Latest GET /api/hostsec/latest —— 每台主机最近一次采集的摘要（列表页进入时一次拉全）。
+//
+// 解决「进入页面看不到任何采集状态、必须点『最近』才读」的问题：一次返回所有主机的
+// 最近报告（含 danger/warn 计数），前端直接渲染状态列。
+func (h *Handler) Latest(c *gin.Context) {
+	raw, err := h.d.Reports.LatestByHost()
+	if err != nil {
+		resp.Fail(c, resp.CodeInternal, "读取最近采集失败: "+err.Error())
+		return
+	}
+	out := make(map[int64]gin.H, len(raw))
+	for hostID, it := range raw {
+		var fs []Finding
+		_ = json.Unmarshal([]byte(it.Findings), &fs)
+		danger, warn := 0, 0
+		for _, f := range fs {
+			switch f.Level {
+			case "danger":
+				danger++
+			case "warn":
+				warn++
+			}
+		}
+		out[hostID] = gin.H{
+			"host_id": it.HostID, "report_id": it.ReportID, "os": it.OS,
+			"created_at": it.CreatedAt, "danger": danger, "warn": warn,
+		}
+	}
+	resp.OK(c, gin.H{"map": out})
 }
 
 // ReportDetail GET /api/hostsec/report/detail?id=

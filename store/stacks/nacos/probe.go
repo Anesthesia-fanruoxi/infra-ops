@@ -15,30 +15,21 @@ import (
 // 与 kafka 探活同构：节点容器名带**运行期序号**（nacos-<seq>），探活上下文
 // （stackkit.ProbeCtx）拿不到该序号 ⇒ 无法预知容器名。因此：
 //   - Containers 返回空 ⇒ 引擎先做通用 compose 状态检查；
-//   - ScriptTail 用 `docker ps` 现取真实容器名（含首节点条件服务 nacos-mysql），
-//     复用引擎已定义的 inspect_ctr 逐个输出，并探测 readiness 健康端点；
+//   - ScriptTail 用 `docker ps` 现取真实容器名，复用引擎已定义的 inspect_ctr
+//     逐个输出，并探测 readiness 健康端点；
 //   - ParseSuite 按真实名字分配组件归属，产出「实例 / 版本 / 就绪」检查项。
+//
+// 数据库是外部 MySQL（套件不创建实例），本机不再有 mysql 容器可探。
 
 // 组件归属（探活对话框按组件分页签；骨架 common/verify-dialog.js 的 probeAttributed
 // 依据端点与检查项上的 component 过滤出真实存在的页签）。
-const (
-	compNacos = "nacos"
-	compMySQL = "mysql"
-)
+const compNacos = "nacos"
 
 // ctrLineRE 匹配引擎探活脚本输出的容器状态行（含 ScriptTail 里循环调用的 inspect_ctr）。
 var ctrLineRE = regexp.MustCompile(`(?m)^__IO_CTR__([^=\s]+)__=(.*)$`)
 
-// ctrNameRE 本套件的容器名：nacos-<n>（节点）、nacos-mysql（首节点条件服务）。
-var ctrNameRE = regexp.MustCompile(`^nacos-(\d+|mysql)$`)
-
-// containerComponent 容器名 → 组件键。
-func containerComponent(name string) string {
-	if name == "nacos-mysql" {
-		return compMySQL
-	}
-	return compNacos
-}
+// ctrNameRE 本套件的容器名：nacos-<n>（节点）。旧版本的 nacos-mysql 已不再创建。
+var ctrNameRE = regexp.MustCompile(`^nacos-(\d+)$`)
 
 // Containers 本机期望容器名：**故意返回空**。
 //
@@ -47,13 +38,13 @@ func containerComponent(name string) string {
 func (d *Driver) Containers(ctx stackkit.ProbeCtx) []string { return nil }
 
 // ScriptTail 追加 Nacos 专属探活片段：
-//   - 本机 nacos / mysql 容器逐个 inspect（容器名从 docker ps 现取）；
+//   - 本机 nacos 容器逐个 inspect（容器名从 docker ps 现取）；
 //   - readiness 健康端点（无鉴权，200 为就绪）——只看容器 running 会把
 //     「容器在跑但应用尚未起来」误判为健康，readiness 才是就绪的唯一门。
 func (d *Driver) ScriptTail(ctx stackkit.ProbeCtx) string {
 	port := stackkit.ShellQuote(stackkit.PickParam(ctx.Params, "port", "8848"))
 	var b strings.Builder
-	b.WriteString(`for _nc in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^nacos-[0-9]+$|^nacos-mysql$'); do
+	b.WriteString(`for _nc in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^nacos-[0-9]+$'); do
   inspect_ctr "${_nc}"
 done
 `)
@@ -75,16 +66,13 @@ func (d *Driver) ParseSuite(ctx stackkit.ProbeCtx, raw string, _ []string) stack
 	hasNacos := false
 	version := ""
 	for _, c := range ctrs {
-		comp := containerComponent(c.name)
 		ok, detail, image, _ := stackkit.ParseCtrStateEx(c.name, c.state)
 		out.Checks = append(out.Checks, stackkit.Check{
-			Name: "实例", Component: comp, OK: ok, Detail: c.name + " " + detail,
+			Name: "实例", Component: compNacos, OK: ok, Detail: c.name + " " + detail,
 		})
-		if comp == compNacos {
-			hasNacos = true
-			if version == "" {
-				version = image
-			}
+		hasNacos = true
+		if version == "" {
+			version = image
 		}
 	}
 	if version != "" {

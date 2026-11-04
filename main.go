@@ -109,6 +109,7 @@ func main() {
 		CryptoS:     cryptoSvc,
 		SSHC:        sshClient,
 		Bus:         bus,
+		Settings:    settingsRepo,
 		IntervalSec: cfg.Probe.Interval,
 		Concurrency: cfg.Probe.Concurrency,
 	})
@@ -128,11 +129,11 @@ func main() {
 	go runRetentionLoop(settingsRepo)
 
 	// ES 数据视图异步同步：延迟 10s 先跑一次，此后每 4h 一轮
-	go esapi.NewViewSyncManager(cryptoSvc, repo.NewESRepo(), repo.NewESViewRepo()).Run(context.Background())
+	go esapi.NewViewSyncManager(cryptoSvc, repo.NewESRepo(), repo.NewESViewRepo(), settingsRepo).Run(context.Background())
 
 	// ES 系统自带字段缓存：延迟 15s 探测一轮（错开上面的视图同步），此后每 24h 一轮。
 	// 生成 logstash 配置时读库即可 —— 不让一个纯本地的拼装动作去依赖集群在线
-	go esapi.NewFieldCacheManager(cryptoSvc, repo.NewESRepo(), repo.NewESFieldRepo()).Run(context.Background())
+	go esapi.NewFieldCacheManager(cryptoSvc, repo.NewESRepo(), repo.NewESFieldRepo(), settingsRepo).Run(context.Background())
 
 	// 创建桌面应用与主窗口
 	winOpts := application.WindowsOptions{}

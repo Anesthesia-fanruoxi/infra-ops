@@ -8,21 +8,19 @@ import (
 	"infra-ops/store/stackkit"
 )
 
-// clusterRaw 一份真实形态的 PowerJob 探活输出（引导节点：server-1 + MySQL；
-// 节点容器名带运行期序号，故必须由 ScriptTail 现取）。
+// clusterRaw 一份真实形态的 PowerJob 探活输出（节点容器名带运行期序号，
+// 故必须由 ScriptTail 现取）。数据库是外部 MySQL（本机无容器）。
 const clusterRaw = `__IO_BEGIN__
 __IO_COMPOSE_BEGIN__
 powerjob-server-1=running
-powerjob-mysql=running
 __IO_COMPOSE_END__
-__IO_CTR__powerjob-mysql__=running|1|healthy|mysql:8.0|2026-09-15T02:00:00Z
 __IO_CTR__powerjob-server-1__=running|1||powerjob/powerjob-server:latest|2026-09-15T02:00:00Z
 __IO_PJ_CONSOLE__=200
 __IO_PJ_AKKA__=1
 __IO_END__
 `
 
-// memberRaw 成员节点（无 MySQL 容器；控制台未登录跳登录页 → 3xx，同样算已响应）。
+// memberRaw 成员节点（控制台未登录跳登录页 → 3xx，同样算已响应）。
 const memberRaw = `__IO_BEGIN__
 __IO_COMPOSE_BEGIN__
 powerjob-server-2=running
@@ -56,17 +54,14 @@ func TestContainersIsEmpty(t *testing.T) {
 	}
 }
 
-// 引导节点探活：server + MySQL 两个「实例」、镜像「版本」、控制台 + 通信，component 归属正确。
+// 引导节点探活：server「实例」、镜像「版本」、控制台 + 通信，component 归属正确。
 func TestParseSuiteBoot(t *testing.T) {
 	out := New().ParseSuite(probeCtx("cluster", nil), clusterRaw, nil)
-	if len(out.Checks) != 5 {
-		t.Fatalf("期望 5 项检查，得到 %d: %+v", len(out.Checks), out.Checks)
+	if len(out.Checks) != 4 {
+		t.Fatalf("期望 4 项检查，得到 %d: %+v", len(out.Checks), out.Checks)
 	}
 	if srv := findCheck(out.Checks, "实例", compPowerjob); srv == nil || !srv.OK || !strings.Contains(srv.Detail, "powerjob-server-1") {
 		t.Fatalf("server 实例检查: %+v", out.Checks)
-	}
-	if db := findCheck(out.Checks, "实例", compMySQL); db == nil || !db.OK || !strings.Contains(db.Detail, "powerjob-mysql") {
-		t.Fatalf("MySQL 实例检查: %+v", out.Checks)
 	}
 	if ver := findCheck(out.Checks, "版本", compPowerjob); ver == nil || ver.Detail != "powerjob/powerjob-server:latest" {
 		t.Fatalf("版本检查应取 server 镜像: %+v", out.Checks)
@@ -83,14 +78,11 @@ func TestParseSuiteBoot(t *testing.T) {
 	}
 }
 
-// 成员节点探活：只有 server 实例（无 MySQL），3xx 登录跳转同样判通过。
+// 成员节点探活：server 实例 + 版本 + 控制台 + 通信，3xx 登录跳转同样判通过。
 func TestParseSuiteMember(t *testing.T) {
 	out := New().ParseSuite(probeCtx("cluster", nil), memberRaw, nil)
 	if len(out.Checks) != 4 {
 		t.Fatalf("期望 4 项检查，得到 %d: %+v", len(out.Checks), out.Checks)
-	}
-	if db := findCheck(out.Checks, "实例", compMySQL); db != nil {
-		t.Fatalf("成员机不应有 MySQL 检查: %+v", db)
 	}
 	if c := findCheck(out.Checks, "控制台", compPowerjob); c == nil || !c.OK || !strings.Contains(c.Detail, "302") {
 		t.Fatalf("3xx 登录跳转应判通过: %+v", out.Checks)
@@ -143,11 +135,11 @@ func TestParseSuiteEmpty(t *testing.T) {
 	}
 }
 
-// Containers/ScriptTail 契约：tail 里必须现取容器名（含 MySQL）、复用 inspect_ctr、
+// Containers/ScriptTail 契约：tail 里必须现取容器名、复用 inspect_ctr、
 // 探控制台 HTTP 与 Akka 端口，端口取主机参数。
 func TestScriptTail(t *testing.T) {
 	tail := New().ScriptTail(probeCtx("cluster", map[string]string{"server_port": "8080", "akka_port": "10087"}))
-	for _, want := range []string{"docker ps", "inspect_ctr", "powerjob-mysql", "__IO_PJ_CONSOLE__", "__IO_PJ_AKKA__", "_PJ_PORT='8080'", "_PJ_AKKA='10087'"} {
+	for _, want := range []string{"docker ps", "inspect_ctr", "powerjob-server-[0-9]", "__IO_PJ_CONSOLE__", "__IO_PJ_AKKA__", "_PJ_PORT='8080'", "_PJ_AKKA='10087'"} {
 		if !strings.Contains(tail, want) {
 			t.Fatalf("tail 缺 %q:\n%s", want, tail)
 		}

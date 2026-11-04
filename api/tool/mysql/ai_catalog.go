@@ -2,7 +2,9 @@
 // token 约法：输入用紧凑 JSON（缩进只给眼睛看，进模型就是白花），输出用 notes 顺序数组
 // （字段名输入里已有，不复述）+ 长度双限（purpose 30 字 / note 20 字）+「注释清楚就照抄」。
 // 类型标记：目录同时记下每个字段的真实列类型，生成 SQL 时时间条件只有两种写法——
-// 日期时间类型换算成日期字面量；int 时间戳统一按毫秒（13 位）换算。全过程不读取任何表数据。
+// 日期时间类型换算成日期字面量；int 时间戳统一按毫秒（13 位）换算。
+// 默认不读任何表数据；只有用户显式打开「允许采样」（一次性开关）时，才每表读最多 10 行
+// 让模型看清取值形态，见 ai_sample.go。
 package mysql
 
 import (
@@ -67,7 +69,7 @@ const catalogUserPrompt = `数据库：%s
 表结构与注释（JSON，notes 需与各表 columns 顺序一一对应）：
 
 %s
-
+%s
 输出结构：
 [{"table":"表名","purpose":"用途","notes":["字段1说明","字段2说明"]}]`
 
@@ -141,6 +143,8 @@ type catalogReq struct {
 	Schemas []string `json:"schemas"` // 弹框勾选的多库批量生成（去重、系统库直接被忽略）
 	All     bool     `json:"all"`     // true = 整个连接的全部非系统库逐库生成（支撑跨库查询）
 	Force   bool     `json:"force"`   // 结构未变也重生成
+	// AllowSample 由前端一次性开关给出：只有为 true 才每表读 ≤10 行样例（见 ai_sample.go）。
+	AllowSample bool `json:"allow_sample"`
 }
 
 // GetCatalog GET /api/mysql/:id/ai/catalog?schema=
@@ -224,7 +228,7 @@ func (h *Handler) BuildCatalog(c *gin.Context) {
 	states := make([]model.MySQLAICatalogState, 0, len(schemas))
 	total := model.MySQLAIUsage{}
 	for _, schema := range schemas {
-		st, err := h.buildSchemaCatalog(ctx, conn, client, aiCfg, schema, req.Force, nil)
+		st, err := h.buildSchemaCatalog(ctx, conn, client, aiCfg, schema, req.Force, req.AllowSample, nil)
 		if err != nil {
 			// 单库失败（连不上 / 无权限）不拖垮其余库：记一条失败状态继续
 			st = &model.MySQLAICatalogState{Schema: schema, Message: err.Error()}
@@ -292,7 +296,7 @@ func (h *Handler) resolveCatalogSchemas(ctx context.Context, conn *model.MySQLCo
 // 全库模式要逐库调用，故抽出来；状态逐批累加，失败只进 Message 不中断。
 // onBatch 为批级进度回调（后台任务用来展示「第 n/N 批」并逐条攒生成记录），同步调用处传 nil。
 func (h *Handler) buildSchemaCatalog(ctx context.Context, conn *model.MySQLConn,
-	client *aiopenai.Client, aiCfg aiSettings, schema string, force bool, onBatch func(ev catalogBatchProgress)) (*model.MySQLAICatalogState, error) {
+	client *aiopenai.Client, aiCfg aiSettings, schema string, force, allowSample bool, onBatch func(ev catalogBatchProgress)) (*model.MySQLAICatalogState, error) {
 
 	sess, err := h.openForSchema(conn, schema)
 	if err != nil {
@@ -365,7 +369,19 @@ func (h *Handler) buildSchemaCatalog(ctx context.Context, conn *model.MySQLConn,
 			BatchTotal: len(batches),
 			TableCount: len(batch),
 		})
-		res, replies, err := askCatalog(ctx, client, schema, askList)
+		// 采样：用户显式授权时才读，只读本批要送模型的表，每表最多 10 行。
+		// 目录生成要覆盖整库，所以超时给得比生成 SQL 宽一点；读不到就按无样例继续。
+		sampleText := ""
+		if allowSample {
+			targets := make([]sampleTarget, 0, len(askList))
+			for _, b := range askList {
+				targets = append(targets, sampleTarget{Schema: schema, Table: b.Table})
+			}
+			sctx, scancel := context.WithTimeout(ctx, catalogSampleTimeout)
+			sampleText = samplePrompt(collectSamples(sctx, sess.db, targets))
+			scancel()
+		}
+		res, replies, err := askCatalog(ctx, client, schema, askList, sampleText)
 		trace.fill(res)
 		accumulateUsage(&state.Usage, res)
 		if err != nil {
@@ -480,14 +496,14 @@ func batchIndexes(briefs []tableBrief, pending []int) [][]int {
 // askCatalog 一次请求归纳一批表；解析失败时也把客户端结果带回去，便于记录里留下本次用量。
 // payload 用紧凑 JSON（非缩进）：缩进美化只是给眼睛看的，进模型就是白花的 token。
 func askCatalog(ctx context.Context, client *aiopenai.Client, schema string,
-	briefs []tableBrief) (*aiopenai.Result, []catalogReply, error) {
+	briefs []tableBrief, sampleText string) (*aiopenai.Result, []catalogReply, error) {
 	payload, err := json.Marshal(briefs)
 	if err != nil {
 		return nil, nil, err
 	}
 	res, err := client.Chat(ctx, []aiopenai.Message{
 		{Role: "system", Content: catalogSystemPrompt},
-		{Role: "user", Content: fmt.Sprintf(catalogUserPrompt, schema, string(payload))},
+		{Role: "user", Content: fmt.Sprintf(catalogUserPrompt, schema, string(payload), sampleText)},
 	})
 	if err != nil {
 		return nil, nil, err

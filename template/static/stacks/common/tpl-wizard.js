@@ -58,8 +58,7 @@
     </div>
 
     <div v-show="step===2">
-      <!-- 镜像源（平台级能力）只在第 3 步表达：由套件声明的 Type=registry 变量渲染成「自建仓库」下拉。
-           第 2 步不再有「直连拉取 / hub 镜像主机」栏——同一件事两处表达只会互相打架。 -->
+      <!-- 镜像由各目标机自行拉取：平台不做镜像中转/预热，也没有镜像源选择栏。 -->
       <!-- 大数据等角色规划套件：表格勾选成员 → 按组件指定主角色 -->
       <template v-if="useRolePlan">
         <div class="deploy-host-toolbar">
@@ -182,15 +181,16 @@
         <div class="deploy-host-var-field" v-for="v in visibleSharedVars" :key="v.name">
           <label>{{v.label}}<b v-if="v.required">*</b></label>
           <el-switch v-if="v.type==='bool'" :model-value="sharedParams[v.name]==='true'" @change="e => onBoolVar(v.name, e)"></el-switch>
-          <!-- 自建仓库选择器（Type=registry）：候选与部署中心「hub 镜像主机」同一台账与口径，0=不使用 -->
-          <el-select v-else-if="v.type==='registry'" :model-value="registryPick" @change="onRegistryPick" size="small" style="width:100%" :loading="registriesLoading" placeholder="选择自建仓库（不用则直连官方源）" :teleported="false">
-            <el-option label="不使用（直连官方源）" :value="0" />
-            <el-option v-for="r in onlineRegistries" :key="r.host_id" :value="r.host_id" :label="hubLabel(r)" />
-          </el-select>
+          <!-- 平台 MySQL 连接（Type=mysql）：统一组件只选连接 ID，地址/端口/账号/密码
+               由后端在渲染期按连接展开；没有连接可选也不影响部署 —— 手动填写同样会自动建库建账号。 -->
+          <mysql-conn-select v-else-if="v.type==='mysql'" :model-value="mysqlPick" :conns="mysqlConns" :loading="mysqlConnsLoading" @change="onMySQLPick" />
+          <!-- 由所选连接带出的字段：只读展示，避免与连接配置不一致 -->
+          <el-input v-else-if="mysqlPicked && mysqlDerivedVars.includes(v.name)" size="small" :model-value="mysqlConnHint(v.name)" disabled />
+          <!-- Type=registry 也退化为普通文本：填一个内网仓库前缀即可，不填则各目标机直连源仓库拉取 -->
           <el-input v-else size="small" v-model="sharedParams[v.name]" :placeholder="v.default || ''" :show-password="v.name==='password'" />
-          <el-checkbox v-if="v.type==='registry' && registryPick" :model-value="hubAutoInsecure" size="small" @change="e => hubAutoInsecure = e">自动配置目标机 insecure-registries（会重启其 Docker）</el-checkbox>
-          <span v-if="v.type==='registry' && registriesLoaded && !onlineRegistries.length" class="deploy-var-hint">没有可用的自建仓库：请先对目标机执行「安装 Docker Registry」模板部署镜像仓库，并保持主机在线</span>
-          <span v-else-if="v.type==='registry'" class="deploy-var-hint">{{registryPick ? '镜像先在该仓库预热，目标机改从它拉取' : '各目标机直接从源仓库拉取镜像'}}</span>
+          <span v-if="v.type==='mysql'" class="deploy-var-hint">{{ mysqlPicked ? '地址与管理员账号由该连接带出，密码部署时解密注入；平台会自动建库、建账号并初始化表结构' : '手动填写地址与管理员账密即可，平台会自动建库、建账号并初始化表结构' }}</span>
+          <span v-else-if="mysqlPicked && mysqlDerivedVars.includes(v.name)" class="deploy-var-hint">由所选 MySQL 连接提供</span>
+          <span v-else-if="v.type==='registry'" class="deploy-var-hint">可选：内网仓库前缀（如 192.168.7.13:5000），留空则各目标机直连源仓库拉取</span>
         </div>
       </div>
       <!-- 第 3 步套件插槽：套件自定义 UI（如 rabbitmq 延迟插件资产条）。须与触发它的共享参数同屏 -->

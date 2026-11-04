@@ -19,7 +19,7 @@
           {
             "comp": "powerjob",
             "role": "boot",
-            "label": "引导节点",
+            "label": "引导节点（首个 server，初始化表结构）",
             "source": "manual"
           }
         ]
@@ -40,10 +40,7 @@
         ]
       }
     ],
-    "masters": null,
-    "warnings": [
-      "使用外部 MySQL 10.0.9.9，引导节点不再自动部署 MySQL"
-    ]
+    "masters": null
   },
   "services": [
     {

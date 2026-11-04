@@ -5,9 +5,12 @@
 // （前端只能选主机，没有任何入口传自定义命令），原始文本回本地后由规则层判定；
 // AI 只对「拉回本地的发现项 + 证据原文」做解读，且结论必须能对上证据。
 //
-// 交互流程照漏洞修复（linuxpatch）页：主机列表里每台自带「分析 / 最近 / 记录」三个入口——
-// 「分析」起后台任务（800ms 轮询，状态回填到该行的「最近状态」列，单台跑完直接开结果抽屉）；
-// 「最近」看该主机最近一次结果、「记录」看该主机的历史报告，两者都开同一个抽屉；
+// 交互：主机列表每行三个入口——「采集 / 分析 / 记录」。
+// 采集 = SSH 只读采集 + 规则判定并落库（后台任务，800ms 轮询回填「最近采集」列）；
+// 分析 = 打开最近一次采集结果并直接跑 AI 解读（等于在结果抽屉里点「AI 安全报告」）；
+// 记录 = 这台主机的历史报告列表。三者共用同一个结果抽屉。
+// 「最近采集」列进入页面就有内容（GET /hostsec/latest 一次拉全），点这一格看采集结果——
+// 不再需要单独的「最近」按钮。
 // 「AI 安全报告」在弹框里走 SSE 流式输出（点遮罩不关，只能 ✕/ESC）。
 // 原始采集文本随报告入库（展示与 AI 融合分析的素材同源；另落盘 raw.txt 供随时核对）。
 //
@@ -54,7 +57,7 @@ window.HostsecPage = {
           融合分析{{ selected.length > 1 ? '（' + selected.length + '）' : '' }}
         </el-button>
         <el-button size="small" @click="openFusionHistory">分析记录</el-button>
-        <el-button size="small" :loading="scanBusy" type="primary" @click="startScan">分析所选</el-button>
+        <el-button size="small" :loading="scanBusy" type="primary" @click="startScan">采集所选</el-button>
       </div>
     </div>
     <div class="hs-host-wrap">
@@ -71,23 +74,30 @@ window.HostsecPage = {
         <el-table-column label="标签" min-width="100">
           <template #default="{row}"><span style="color:#6B7280">{{row.tag || '-'}}</span></template>
         </el-table-column>
-        <!-- 最近状态：只反映本次会话的分析结果；此前分析过的机器点「最近」即可看到 -->
-        <el-table-column label="最近状态" min-width="210">
+        <!-- 最近采集：进入页面就填好（后端一次拉回所有主机的最近报告），点这一格看采集结果。
+             本会话正在跑/刚跑完的状态优先，因为它比历史记录更新。 -->
+        <el-table-column label="最近采集" min-width="230">
           <template #default="{row}">
             <template v-if="rowState[row.id] && rowState[row.id].status === 'done'">
               <span v-if="rowState[row.id].danger" class="hs-count danger">{{rowState[row.id].danger}} danger</span>
               <span v-if="rowState[row.id].warn" class="hs-count warn">{{rowState[row.id].warn}} warn</span>
               <span v-if="!rowState[row.id].danger && !rowState[row.id].warn" class="action-badge other">未见异常</span>
-              <span class="mono" style="font-size:11px;color:#9CA3AF;margin-left:6px">{{rowState[row.id].at}}</span>
+              <span class="hs-latest-at mono">{{rowState[row.id].at}}</span>
             </template>
-            <span v-else-if="rowState[row.id]" style="color:#D97706">{{rowStatusText(row)}}</span>
-            <span v-else style="color:#9CA3AF">—</span>
+            <span v-else-if="rowState[row.id]" class="hs-latest-run">{{rowStatusText(row)}}</span>
+            <div v-else-if="latestMap[row.id]" class="hs-latest-cell" title="点击查看采集结果" @click="openLatestReport(row)">
+              <span v-if="latestMap[row.id].danger" class="hs-count danger">{{latestMap[row.id].danger}} danger</span>
+              <span v-if="latestMap[row.id].warn" class="hs-count warn">{{latestMap[row.id].warn}} warn</span>
+              <span v-if="!latestMap[row.id].danger && !latestMap[row.id].warn" class="action-badge other">未见异常</span>
+              <span class="hs-latest-at mono">{{latestMap[row.id].created_at}}</span>
+            </div>
+            <span v-else class="hs-latest-none" @click="openLatestReport(row)">未采集</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="210" fixed="right">
           <template #default="{row}">
-            <el-button size="small" type="primary" plain :loading="isScanning(row)" @click="analyzeOne(row)">分析</el-button>
-            <el-button size="small" @click="openLatest(row)">最近</el-button>
+            <el-button size="small" type="primary" plain :loading="isScanning(row)" @click="analyzeOne(row)">采集</el-button>
+            <el-button size="small" :disabled="!latestMap[row.id] && !rowState[row.id]" @click="analyzeLatest(row)">分析</el-button>
             <el-button size="small" @click="openRecords(row)">记录</el-button>
           </template>
         </el-table-column>
@@ -247,6 +257,8 @@ window.HostsecPage = {
   data() {
     return {
       hosts: [], kw: '', tagFilter: [], loadingHosts: false, selected: [],
+      // latestMap 主机 id → 最近一次采集摘要（进入页面时一次拉回，状态列直接用它）
+      latestMap: {},
       scanBusy: false, pollKey: '', timer: null,
       // 融合分析：把勾选主机的报告合成一份集群视角报告（多数=基线、个别=异常）
       fusionOpen: false, fusionText: '', fusionError: '', fusionLoading: '', fusionDone: false, fusionPin: true,
@@ -338,7 +350,11 @@ window.HostsecPage = {
       return groups
     }
   },
-  mounted() { this.loadHosts() },
+  mounted() {
+    this.loadHosts()
+    // 与主机列表并行：状态列要在首屏就有内容，不能等用户点「最近」
+    this.loadLatest()
+  },
   beforeUnmount() { this.stopPolling() },
   methods: {
     hostOS(row) {
@@ -426,6 +442,8 @@ window.HostsecPage = {
         const r = await api.get('/hostsec/report', { params: { key: this.pollKey } })
         const reps = (r && r.code === 0 && r.data && r.data.reports) || []
         for (const rep of reps) this.patchRow(rep)
+        // 新报告已落库，刷新「最近采集」表：状态列与行内「分析」按钮都靠它
+        if (reps.length) this.loadLatest()
         if (autoOpen && ids.length === 1 && reps.length === 1) this.openReport(reps[0])
       } catch (e) { /* 拦截器已提示 */ }
     },
@@ -436,14 +454,29 @@ window.HostsecPage = {
         danger: this.countLevel(rep, 'danger'), warn: this.countLevel(rep, 'warn')
       }
     },
-    // openLatest 行内「最近」：看这台主机最近一次的分析结果（本次会话没跑过也能翻到历史里最新的那份）
-    async openLatest(row) {
+    // loadLatest 拉全部主机的最近采集摘要。后端两条 SQL 一次给全，
+    // 不用逐台请求（那正是「必须点最近才读」的旧问题的来源）。
+    async loadLatest() {
       try {
-        const r = await api.get('/hostsec/reports', { params: { host_id: row.id } })
-        const list = (r && r.code === 0 && r.data && r.data.list) || []
-        if (!list.length) { this.$message.warning('这台主机还没有分析记录，先点「分析」'); return }
-        await this.openHistory(list[0])
+        const r = await api.get('/hostsec/latest')
+        if (r && r.code === 0) this.latestMap = (r.data && r.data.map) || {}
       } catch (e) { /* 拦截器已提示 */ }
+    },
+    // openLatestReport 点「最近采集」那一格：打开这台最近一次采集的结果抽屉
+    async openLatestReport(row) {
+      const it = this.latestMap[row.id]
+      if (!it) { this.$message.info('这台主机还没有采集记录，点行内「采集」跑一次'); return }
+      await this.openHistory({ id: it.report_id })
+    },
+    // analyzeLatest 行内「分析」：打开最近采集结果，并直接跑 AI 解读（等价于在结果里点「AI 安全报告」）。
+    // 不再弹补充背景框——用户点「分析」就是要看结论；需要补背景可以关掉后在抽屉里重开。
+    async analyzeLatest(row) {
+      const it = this.latestMap[row.id]
+      if (!it) { this.$message.warning('这台主机还没有采集记录，先点「采集」'); return }
+      await this.openHistory({ id: it.report_id })
+      if (this.active && this.active.report_id) {
+        this.startAI(this.active, this.aiNote[this.active.report_id] || '')
+      }
     },
     // openRecords 行内「记录」：这台主机的历史报告列表（与「最近」共用结果抽屉）
     async openRecords(row) {
@@ -492,26 +525,10 @@ window.HostsecPage = {
     levelText(level) {
       return { danger: '危险', warn: '注意', info: '信息', ok: '正常' }[level] || level
     },
-    // copyText 一键复制命令（发现项建议 / AI 安全报告代码块都走它）
+    // copyText 一键复制命令（发现项建议 / AI 安全报告代码块都走它）。
+    // 实现在 /static/clipboard.js（公共），这里只是保留方法名给模板用。
     copyText(text) {
-      if (!text) return
-      const done = () => this.$message.success('已复制')
-      if (navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(text).then(done).catch(() => this.fallbackCopy(text, done))
-      } else {
-        this.fallbackCopy(text, done)
-      }
-    },
-    // 桌面 WebView 下 clipboard API 可能被策略拦，退回 execCommand（与设置页同款）
-    fallbackCopy(text, done) {
-      const ta = document.createElement('textarea')
-      ta.value = text
-      ta.style.position = 'fixed'
-      ta.style.opacity = '0'
-      document.body.appendChild(ta)
-      ta.select()
-      try { document.execCommand('copy'); done() } catch (e) { this.$message.warning('复制失败，请手动选择文本') }
-      document.body.removeChild(ta)
+      if (window.copyText) window.copyText(text)
     },
     // onAiClick AI 面板的点击代理：v-html 里的复制按钮绑不了 Vue 事件，靠冒泡到面板上识别
     onAiClick(e) {

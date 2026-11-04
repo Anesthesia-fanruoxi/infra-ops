@@ -14,7 +14,10 @@ window.HostsPage = {
         <el-select v-model="filter.status" placeholder="状态" clearable style="width:115px"><el-option label="在线" value="online" /><el-option label="离线" value="offline" /><el-option label="未验证" value="unverified" /></el-select>
         <el-input v-model="filter.name" placeholder="主机名称，模糊搜索" clearable style="width:170px" />
         <el-input v-model="filter.ip" placeholder="IP 地址，模糊搜索" clearable style="width:170px" />
-        <el-input v-model="filter.tag" placeholder="标签，模糊搜索" clearable style="width:150px" />
+        <el-select v-model="filter.tags" multiple collapse-tags collapse-tags-tooltip clearable filterable
+          size="small" placeholder="标签" style="width:180px" class="hosts-tag-filter">
+          <el-option v-for="t in tagOptions" :key="t.name" :label="t.name + '（' + t.count + '）'" :value="t.name" />
+        </el-select>
       </div>
       <div class="header-extra hosts-actions"><el-radio-group v-model="viewMode" size="small" class="hosts-view-switch"><el-radio-button label="table">表格</el-radio-button><el-radio-button label="card">卡片</el-radio-button></el-radio-group><el-button plain @click="openBatch">批量新增</el-button><el-button type="primary" @click="openForm(null)">新增主机</el-button></div>
     </div>
@@ -22,8 +25,11 @@ window.HostsPage = {
       <el-table-column label="主机" min-width="180">
         <template #default="{row}"><div><span style="font-weight:500" :title="'平台名称：' + row.name">{{displayName(row)}}</span><div class="mono" style="font-size:12px;color:#9CA3AF">{{row.ip}}</div></div></template>
       </el-table-column>
-      <el-table-column label="标签" width="120">
-        <template #default="{row}"><span class="tag-badge" :class="tagClass(row.tag)">{{tagLabel(row.tag)}}</span></template>
+      <el-table-column label="标签" width="160">
+        <template #default="{row}">
+          <span v-for="t in hostTags(row)" :key="t" class="tag-badge" :class="tagClass(t)">{{tagLabel(t)}}</span>
+          <span v-if="!hostTags(row).length" style="color:#9CA3AF;font-size:12px">—</span>
+        </template>
       </el-table-column>
       <el-table-column label="配置" width="160">
         <template #default="{row}"><span class="mono" style="font-size:12.5px;color:#6B7280">{{specText(row)}}</span></template>
@@ -61,7 +67,7 @@ window.HostsPage = {
           </el-dropdown>
         </header>
         <div class="host-card-meta">
-          <span class="tag-badge" :class="tagClass(row.tag)">{{tagLabel(row.tag)}}</span>
+          <span v-for="t in hostTags(row)" :key="t" class="tag-badge" :class="tagClass(t)">{{tagLabel(t)}}</span>
           <span class="status-badge" :class="row.status"><span class="dot"></span>{{statusText(row.status)}}</span>
           <span v-if="row.latency_ms > 0" class="hc-latency mono">{{row.latency_ms}}ms</span>
           <span class="mono host-card-spec">{{specText(row)}}</span>
@@ -83,7 +89,7 @@ window.HostsPage = {
     <div class="hosts-pagination"><el-pagination v-model:current-page="pg" :page-size="20" :total="total" layout="total, prev, pager, next" @current-change="connectSSE" /></div>
   </div>
   <el-drawer v-model="drawer" :title="detail?.name" size="720px">
-    <div class="detail-section"><h4>基本信息</h4><div class="detail-grid"><div class="detail-item"><div class="label">IP</div><div class="value mono">{{detail.ip}}</div></div><div class="detail-item"><div class="label">端口</div><div class="value mono">{{detail.port}}</div></div><div class="detail-item"><div class="label">标签</div><div class="value">{{detail.tag || '其他'}}</div></div><div class="detail-item"><div class="label">状态</div><div class="value"><span class="status-badge" :class="detail.status"><span class="dot"></span>{{statusText(detail.status)}}</span></div></div></div></div>
+    <div class="detail-section"><h4>基本信息</h4><div class="detail-grid"><div class="detail-item"><div class="label">IP</div><div class="value mono">{{detail.ip}}</div></div><div class="detail-item"><div class="label">端口</div><div class="value mono">{{detail.port}}</div></div><div class="detail-item"><div class="label">标签</div><div class="value"><span v-for="t in hostTags(detail)" :key="t" class="tag-badge" :class="tagClass(t)">{{tagLabel(t)}}</span><span v-if="!hostTags(detail).length">其他</span></div></div><div class="detail-item"><div class="label">状态</div><div class="value"><span class="status-badge" :class="detail.status"><span class="dot"></span>{{statusText(detail.status)}}</span></div></div></div></div>
     <div class="detail-section" v-if="info(detail)"><h4>系统信息</h4><div class="detail-grid"><div class="detail-item"><div class="label">主机名</div><div class="value mono">{{info(detail).hostname||'-'}}</div></div><div class="detail-item"><div class="label">操作系统</div><div class="value">{{info(detail).os||'-'}}</div></div><div class="detail-item"><div class="label">内核</div><div class="value mono">{{info(detail).kernel||'-'}}</div></div><div class="detail-item"><div class="label">运行时长</div><div class="value mono">{{info(detail).uptime||'-'}}</div></div></div></div>
     <div class="detail-section" v-if="info(detail)"><h4>资源使用</h4><div class="detail-grid"><div class="detail-item"><div class="label">CPU</div><div class="value mono">{{info(detail).cpu_cores||'-'}} 核</div></div><div class="detail-item"><div class="label">内存</div><div class="metric"><div class="metric-bar" style="max-width:100%"><div class="fill" :class="memCls(detail)" :style="{width:memPct(detail)+'%'}"></div></div><span class="metric-value">{{memPct(detail)}}%</span></div></div><div class="detail-item" style="grid-column:span 2"><div class="label">磁盘</div><div class="metric"><div class="metric-bar" style="max-width:100%"><div class="fill" :class="diskCls(detail)" :style="{width:diskPct(detail)+'%'}"></div></div><span class="metric-value">{{diskPct(detail)}}%</span></div></div></div></div>
     <div class="detail-section" v-if="baseInstalls.length"><h4>基础建设 <span style="color:var(--text-faint);font-size:11px;font-weight:400">（{{baseInstalls.length}} 项）</span></h4><div class="hc-badges">
@@ -145,7 +151,12 @@ window.HostsPage = {
       <div class="form-grid">
         <el-form-item label="IP" required><el-input v-model="form.ip" /></el-form-item>
         <el-form-item label="端口"><el-input-number v-model="form.port" :min="1" :max="65535" style="width:100%" /></el-form-item>
-        <el-form-item label="标签"><el-input v-model="form.tag" placeholder="请输入标签，支持中英文和数字" clearable /></el-form-item>
+        <el-form-item label="标签">
+          <el-select v-model="form.tags" multiple filterable allow-create default-first-option
+            placeholder="选已有标签，或输入后回车新建" style="width:100%">
+            <el-option v-for="t in tagOptions" :key="t.name" :label="t.name + '（' + t.count + '）'" :value="t.name" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="凭据">
           <el-select v-model="form.credential_id" clearable placeholder="请选择凭据" style="width:100%" :loading="credLoading" @visible-change="onCredDropdown">
             <el-option v-for="c in creds" :key="c.id" :label="c.name" :value="c.id" />
@@ -164,7 +175,12 @@ window.HostsPage = {
         <div class="batch-preview" :class="{err:preview.err}">{{preview.err || ('共 '+preview.count+' 个 IP'+(preview.dup?('，其中 '+preview.dup+' 个已存在'):''))}}</div>
       </el-form-item>
       <div class="form-grid">
-        <el-form-item label="标签"><el-input v-model="batchForm.tag" placeholder="请输入标签，支持中英文和数字" clearable /></el-form-item>
+        <el-form-item label="标签">
+          <el-select v-model="batchForm.tags" multiple filterable allow-create default-first-option
+            placeholder="选已有标签，或输入后回车新建" style="width:100%">
+            <el-option v-for="t in tagOptions" :key="t.name" :label="t.name + '（' + t.count + '）'" :value="t.name" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="端口"><el-input-number v-model="batchForm.port" :min="1" :max="65535" style="width:100%" /></el-form-item>
       </div>
       <el-form-item label="备注"><el-input v-model="batchForm.remark" /></el-form-item>
@@ -183,7 +199,7 @@ window.HostsPage = {
   </el-dialog>
 </div>`,
   data() {
-    return { list: [], loading: false, pg: 1, total: 0, filter: { tag: '', status: '', name: '', ip: '' }, sort: JSON.parse(localStorage.getItem('hosts-sort') || '{"field":"name","order":"asc"}'), viewMode: localStorage.getItem('hosts-view-mode') || 'table', drawer: false, detail: null, installs: [], installsLoading: false, services: [], clusters: [], clustersLoading: false, dialog: false, form: {}, creds: [], credLoading: false, credsLoaded: false, saving: false, eventSource: null, batchDialog: false, batchForm: { credential_id: null, ips: '', port: 22, tag: 'other', remark: '', auto_test: true }, batchSubmitting: false, batchTimer: null, preview: { count: 0, dup: 0, err: '' }, result: { show: false, created: 0, failed: 0, skipped: 0, results: [] } }
+    return { list: [], loading: false, pg: 1, total: 0, tagOptions: [], filter: { tags: [], status: '', name: '', ip: '' }, sort: JSON.parse(localStorage.getItem('hosts-sort') || '{"field":"name","order":"asc"}'), viewMode: localStorage.getItem('hosts-view-mode') || 'table', drawer: false, detail: null, installs: [], installsLoading: false, services: [], clusters: [], clustersLoading: false, dialog: false, form: {}, creds: [], credLoading: false, credsLoaded: false, saving: false, eventSource: null, batchDialog: false, batchForm: { credential_id: null, ips: '', port: 22, tags: [], remark: '', auto_test: true }, batchSubmitting: false, batchTimer: null, preview: { count: 0, dup: 0, err: '' }, result: { show: false, created: 0, failed: 0, skipped: 0, results: [] } }
   },
   computed: {
     baseInstalls() { return this.installs.filter(it => !/^套件[:]/.test(it.template_name)) },
@@ -193,13 +209,16 @@ window.HostsPage = {
       return this.services.filter(s => !clusterSvcNames.has(s.service_name))
     },
   },
-  mounted() { this.connectSSE() },
+  mounted() {
+    this.connectSSE()
+    this.loadTagOptions()
+  },
   beforeUnmount() { if (this.eventSource) this.eventSource.close() },
   watch: {
     'filter.status'() { this.pg = 1; this.connectSSE() },
     'filter.name'() { this.pg = 1; this.connectSSE() },
     'filter.ip'() { this.pg = 1; this.connectSSE() },
-    'filter.tag'() { this.pg = 1; this.connectSSE() },
+    'filter.tags'() { this.pg = 1; this.connectSSE() },
     'sort.field'() { this.pg = 1; localStorage.setItem('hosts-sort', JSON.stringify(this.sort)); this.connectSSE() },
     'sort.order'() { this.pg = 1; localStorage.setItem('hosts-sort', JSON.stringify(this.sort)); this.connectSSE() },
     viewMode(value) { localStorage.setItem('hosts-view-mode', value) }
@@ -208,7 +227,8 @@ window.HostsPage = {
     toggleSortOrder() { this.sort = { ...this.sort, order: this.sort.order === 'asc' ? 'desc' : 'asc' } },
     sseUrl() {
       const params = new URLSearchParams({ page: this.pg, page_size: 20, sort: this.sort.field || 'name', order: this.sort.order || 'asc' })
-      if (this.filter.tag) params.set('tag', this.filter.tag)
+      // 多选：逗号拼接，后端按逗号拆开做精确匹配（tags 数组元素 + 老 tag 列）
+      if (this.filter.tags && this.filter.tags.length) params.set('tag', this.filter.tags.join(','))
       if (this.filter.status) params.set('status', this.filter.status)
       if (this.filter.name) params.set('name', this.filter.name)
       if (this.filter.ip) params.set('ip', this.filter.ip)
@@ -336,7 +356,8 @@ window.HostsPage = {
           credential_id: this.batchForm.credential_id,
           ips: this.batchForm.ips,
           port: this.batchForm.port || 22,
-          tag: this.batchForm.tag || 'other',
+          tag: (this.batchForm.tags && this.batchForm.tags[0]) || 'other',
+          tags: this.batchForm.tags || [],
           remark: this.batchForm.remark || '',
           auto_test: this.batchForm.auto_test !== false
         }, { timeout: 300000 })
@@ -405,7 +426,35 @@ window.HostsPage = {
         } else { this.$message.error(r.message || '探活失败') }
       } catch (e) { this.$message.error('探活请求超时或失败') } finally { cl._verifying = false }
     },
-    openForm(row) { this.form = row ? {...row} : { name:'', ip:'', port:22, tag:'other', credential_id:null, remark:'' }; this.dialog = true },
+    // hostTags 一台主机的标签数组：tags 列是 JSON，老数据没有则回落到单值 tag。
+    // 页面里所有展示点都走它，避免各处各写一套解析。
+    hostTags(row) {
+      if (!row) return []
+      try {
+        const arr = JSON.parse(row.tags || '[]')
+        if (Array.isArray(arr)) {
+          const out = arr.map(t => String(t || '').trim()).filter(Boolean)
+          if (out.length) return out
+        }
+      } catch (e) { /* 坏数据回落到 tag */ }
+      const t = String(row.tag || '').trim()
+      return t ? [t] : []
+    },
+    // loadTagOptions 拉标签枚举（带主机数），筛选与表单共用同一份选项
+    async loadTagOptions() {
+      try {
+        const r = await api.get('/hosts/tags')
+        if (r && r.code === 0) this.tagOptions = (r.data && r.data.list) || []
+      } catch (e) { /* 拦截器已提示 */ }
+    },
+    openForm(row) {
+      // tags 在库里是 JSON 字符串，选择器要的是数组；老数据没有 tags 时回落单值 tag
+      this.form = row
+        ? { ...row, tags: this.hostTags(row) }
+        : { name: '', ip: '', port: 22, tags: [], credential_id: null, remark: '' }
+      this.dialog = true
+      this.loadTagOptions() // 打开时刷新一次枚举，别人新加的标签也能选到
+    },
     async save() {
       this.saving = true
       try {

@@ -108,3 +108,49 @@ func TestKnownRouteStillOK(t *testing.T) {
 		}
 	}
 }
+
+// TestNacosConfigNotDeletable 生产配置不允许删除：这条不变式只能靠"没有那条路由"来保证，
+// 所以直接对注册出来的路由表断言——以后谁再把 DELETE /nacos/*/config 加回来，测试当场失败。
+func TestNacosConfigNotDeletable(t *testing.T) {
+	r := setup(t)
+	for _, rt := range r.Routes() {
+		if !strings.HasPrefix(rt.Path, "/api/nacos") || rt.Method != http.MethodDelete {
+			continue
+		}
+		if strings.HasSuffix(rt.Path, "/config") {
+			t.Fatalf("Nacos 配置不允许删除，却发现路由 %s %s", rt.Method, rt.Path)
+		}
+	}
+}
+
+// TestNacosMergedRoutes 合并命名空间的接口集合钉死在这里：
+// 虚拟空间本身可增删改，但它的配置只允许"读"和"发布"，任何新增接口都得先想清楚
+// 会不会写 Nacos（不变式见 api/tool/nacos/merged_ns.go 文件头）。
+func TestNacosMergedRoutes(t *testing.T) {
+	r := setup(t)
+	got := map[string]bool{}
+	for _, rt := range r.Routes() {
+		if strings.HasPrefix(rt.Path, "/api/nacos/:id/merged-ns") {
+			got[rt.Method+" "+rt.Path] = true
+		}
+	}
+	want := []string{
+		"GET /api/nacos/:id/merged-ns",
+		"POST /api/nacos/:id/merged-ns",
+		"PUT /api/nacos/:id/merged-ns/:mid",
+		"DELETE /api/nacos/:id/merged-ns/:mid",
+		"GET /api/nacos/:id/merged-ns/:mid/candidates",
+		"POST /api/nacos/:id/merged-ns/:mid/items",
+		"GET /api/nacos/:id/merged-ns/:mid/configs",
+		"GET /api/nacos/:id/merged-ns/:mid/config",
+		"POST /api/nacos/:id/merged-ns/:mid/config",
+	}
+	for _, w := range want {
+		if !got[w] {
+			t.Fatalf("缺少合并命名空间接口 %s", w)
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("合并命名空间接口数量变了（%d != %d）：新增接口前先确认它不写 Nacos", len(got), len(want))
+	}
+}

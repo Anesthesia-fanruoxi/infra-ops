@@ -23,7 +23,9 @@
       return fn ? fn(this, byMode) : byMode
     },
     visibleSharedVars() {
+      // type=hidden 是平台内部变量（如 AutoGen 生成的哈希）：渲染脚本要用，但不该出现在表单里
       const list = (this.selectedStack?.shared_vars || [])
+        .filter(v => v.type !== 'hidden')
         .filter(v => !v.modes || !v.modes.length || v.modes.includes(this.mode))
       const fn = this.formEntry?.visibleSharedVars
       return fn ? fn(this, list) : list

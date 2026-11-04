@@ -4,6 +4,7 @@ package repo
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net"
 	"sort"
@@ -25,9 +26,9 @@ func (r *HostRepo) GetByID(id int64) (*model.Host, error) {
 	h := &model.Host{}
 	var lastCheckAt sql.NullString
 	err := store.DB.QueryRow(
-		`SELECT id,name,ip,port,tag,remark,credential_id,status,latency_ms,info_json,last_check_at,created_at,updated_at
+		`SELECT id,name,ip,port,tag,tags,remark,credential_id,status,latency_ms,info_json,last_check_at,created_at,updated_at
 		 FROM hosts WHERE id=?`, id,
-	).Scan(&h.ID, &h.Name, &h.IP, &h.Port, &h.Tag, &h.Remark, &h.CredentialID,
+	).Scan(&h.ID, &h.Name, &h.IP, &h.Port, &h.Tag, &h.Tags, &h.Remark, &h.CredentialID,
 		&h.Status, &h.LatencyMs, &h.InfoJSON, &lastCheckAt, &h.CreatedAt, &h.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -49,7 +50,7 @@ func (r *HostRepo) List(tag, status, name, ip, sortBy, order string, page, pageS
 	}
 
 	// 规模为几十~几百台：过滤后取全量，内存排序再分页，保证 IP 数值序
-	query := `SELECT id,name,ip,port,tag,remark,credential_id,status,latency_ms,info_json,last_check_at,created_at,updated_at
+	query := `SELECT id,name,ip,port,tag,tags,remark,credential_id,status,latency_ms,info_json,last_check_at,created_at,updated_at
 	          FROM hosts ` + where
 	rows, err := store.DB.Query(query, args...)
 	if err != nil {
@@ -129,8 +130,8 @@ func ipKey(s string) []byte {
 // Create 新建主机，返回自增 ID。
 func (r *HostRepo) Create(h *model.Host) (int64, error) {
 	res, err := store.DB.Exec(
-		`INSERT INTO hosts(name,ip,port,tag,remark,credential_id) VALUES(?,?,?,?,?,?)`,
-		h.Name, h.IP, h.Port, h.Tag, h.Remark, h.CredentialID,
+		`INSERT INTO hosts(name,ip,port,tag,tags,remark,credential_id) VALUES(?,?,?,?,?,?,?)`,
+		h.Name, h.IP, h.Port, h.Tag, h.Tags, h.Remark, h.CredentialID,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
@@ -142,10 +143,10 @@ func (r *HostRepo) Create(h *model.Host) (int64, error) {
 }
 
 // Update 更新主机基础信息与凭据绑定。
-func (r *HostRepo) Update(id int64, name, ip string, port int, tag, remark string, credentialID int64) error {
+func (r *HostRepo) Update(id int64, name, ip string, port int, tag, tags, remark string, credentialID int64) error {
 	_, err := store.DB.Exec(
-		`UPDATE hosts SET name=?, ip=?, port=?, tag=?, remark=?, credential_id=?, updated_at=datetime('now','localtime') WHERE id=?`,
-		name, ip, port, tag, remark, credentialID, id,
+		`UPDATE hosts SET name=?, ip=?, port=?, tag=?, tags=?, remark=?, credential_id=?, updated_at=datetime('now','localtime') WHERE id=?`,
+		name, ip, port, tag, tags, remark, credentialID, id,
 	)
 	return err
 }
@@ -202,7 +203,7 @@ func (r *HostRepo) CountByTag() (map[string]int, error) {
 
 // ListAll 全量主机列表（不分页，按 ID 升序）。
 func (r *HostRepo) ListAll() ([]model.Host, error) {
-	rows, err := store.DB.Query(`SELECT id,name,ip,port,tag,remark,credential_id,status,latency_ms,info_json,last_check_at,created_at,updated_at FROM hosts ORDER BY id`)
+	rows, err := store.DB.Query(`SELECT id,name,ip,port,tag,tags,remark,credential_id,status,latency_ms,info_json,last_check_at,created_at,updated_at FROM hosts ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -222,9 +223,21 @@ func buildHostWhere(tag, status, name, ip string) (string, []interface{}) {
 	conditions := []string{}
 	args := []interface{}{}
 	if keyword := strings.TrimSpace(tag); keyword != "" {
-		pattern := "%" + keyword + "%"
-		conditions = append(conditions, "(tag LIKE ? OR tags LIKE ?)")
-		args = append(args, pattern, pattern)
+		// 支持逗号分隔的多选（"web,db"）：任一命中即可。
+		// 这里用**精确匹配**而不是 LIKE 模糊：下拉多选选的是枚举值，
+		// 模糊匹配会让「web」把「web2」也带出来。
+		var or []string
+		for _, one := range strings.Split(keyword, ",") {
+			one = strings.TrimSpace(one)
+			if one == "" {
+				continue
+			}
+			or = append(or, "(tag=? OR tags LIKE ?)")
+			args = append(args, one, `%"`+one+`"%`) // tags 是 JSON 数组，元素带引号才能精确命中
+		}
+		if len(or) > 0 {
+			conditions = append(conditions, "("+strings.Join(or, " OR ")+")")
+		}
 	}
 	if status != "" {
 		conditions = append(conditions, "status=?")
@@ -258,11 +271,73 @@ type scanner interface {
 
 func scanHost(s scanner, h *model.Host) error {
 	var lastCheckAt sql.NullString
-	err := s.Scan(&h.ID, &h.Name, &h.IP, &h.Port, &h.Tag, &h.Remark, &h.CredentialID,
+	err := s.Scan(&h.ID, &h.Name, &h.IP, &h.Port, &h.Tag, &h.Tags, &h.Remark, &h.CredentialID,
 		&h.Status, &h.LatencyMs, &h.InfoJSON, &lastCheckAt, &h.CreatedAt, &h.UpdatedAt)
 	if err != nil {
 		return err
 	}
 	h.LastCheckAt = lastCheckAt.String
 	return nil
+}
+
+// TagCount 一个标签及其主机数（下拉选项用）。
+type TagCount struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+// TagOptions 枚举所有标签并计数。
+//
+// 数据里有两份：`tag`（老的单值列）与 `tags`（JSON 数组）。两份都要算——
+// 老主机只有 tag，新主机以 tags 为准，枚举时按名字合并计数。
+func (r *HostRepo) TagOptions() ([]TagCount, error) {
+	rows, err := store.DB.Query(`SELECT tag, tags FROM hosts`)
+	if err != nil {
+		return nil, fmt.Errorf("tag options: %w", err)
+	}
+	defer rows.Close()
+	cnt := map[string]int{}
+	for rows.Next() {
+		var tag, tags string
+		if err := rows.Scan(&tag, &tags); err != nil {
+			return nil, err
+		}
+		seen := map[string]bool{}
+		for _, t := range parseTagsJSON(tags) {
+			if t = strings.TrimSpace(t); t != "" && !seen[t] {
+				seen[t] = true
+				cnt[t]++
+			}
+		}
+		// tags 为空的老数据回落到 tag，避免同一条主机被算两次
+		if len(seen) == 0 {
+			if t := strings.TrimSpace(tag); t != "" {
+				cnt[t]++
+			}
+		}
+	}
+	out := make([]TagCount, 0, len(cnt))
+	for k, v := range cnt {
+		out = append(out, TagCount{Name: k, Count: v})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count // 用得多的排前面
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
+// parseTagsJSON 解析 tags 列（JSON 数组字符串），坏数据不报错、按空处理。
+func parseTagsJSON(s string) []string {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "[]" {
+		return nil
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return nil
+	}
+	return out
 }

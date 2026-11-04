@@ -9,13 +9,12 @@ import (
 )
 
 // clusterRaw 一份真实形态的 Nacos 探活输出（节点容器名带序号，故必须由 ScriptTail 现取）。
+// 数据库是外部 MySQL（本机无容器），所以只有节点容器。
 const clusterRaw = `__IO_BEGIN__
 __IO_COMPOSE_BEGIN__
 nacos-1=running
-nacos-mysql=running
 __IO_COMPOSE_END__
 __IO_CTR__nacos-1__=running|1||nacos/nacos-server:v2.3.2|2026-09-15T02:00:00Z
-__IO_CTR__nacos-mysql__=running|1|healthy|mysql:8.0|2026-09-15T02:00:00Z
 __IO_NC_HEALTH__=200
 __IO_END__
 `
@@ -43,19 +42,15 @@ func TestContainersIsEmpty(t *testing.T) {
 	}
 }
 
-// cluster 探活：节点 + MySQL 两个「实例」、镜像「版本」、readiness「就绪」，component 归属正确。
+// cluster 探活：节点「实例」、镜像「版本」、readiness「就绪」，component 归属正确。
 func TestParseSuiteCluster(t *testing.T) {
 	out := New().ParseSuite(probeCtx("cluster", nil), clusterRaw, nil)
-	if len(out.Checks) != 4 {
-		t.Fatalf("期望 4 项检查，得到 %d: %+v", len(out.Checks), out.Checks)
+	if len(out.Checks) != 3 {
+		t.Fatalf("期望 3 项检查，得到 %d: %+v", len(out.Checks), out.Checks)
 	}
 	inst := findCheck(out.Checks, "实例", compNacos)
 	if inst == nil || !inst.OK || !strings.Contains(inst.Detail, "nacos-1") {
 		t.Fatalf("节点实例检查: %+v", out.Checks)
-	}
-	db := findCheck(out.Checks, "实例", compMySQL)
-	if db == nil || !db.OK || !strings.Contains(db.Detail, "nacos-mysql") {
-		t.Fatalf("MySQL 实例检查: %+v", out.Checks)
 	}
 	if ver := findCheck(out.Checks, "版本", compNacos); ver == nil || ver.Detail != "nacos/nacos-server:v2.3.2" {
 		t.Fatalf("版本检查应取 nacos 镜像: %+v", out.Checks)
@@ -96,7 +91,7 @@ func TestParseSuiteHealthMissing(t *testing.T) {
 	}
 }
 
-// 成员机（无 MySQL 容器、无节点）：不应产出任何实例检查，也不该凭空补「就绪」。
+// 成员机（无节点容器）：不应产出任何实例检查，也不该凭空补「就绪」。
 func TestParseSuiteEmpty(t *testing.T) {
 	out := New().ParseSuite(probeCtx("cluster", nil), "__IO_BEGIN__\n__IO_END__\n", nil)
 	if len(out.Checks) != 0 {
@@ -104,10 +99,10 @@ func TestParseSuiteEmpty(t *testing.T) {
 	}
 }
 
-// Containers/ScriptTail 契约：tail 里必须现取容器名（含 MySQL）、复用 inspect_ctr、探 readiness。
+// Containers/ScriptTail 契约：tail 里必须现取容器名、复用 inspect_ctr、探 readiness。
 func TestScriptTail(t *testing.T) {
 	tail := New().ScriptTail(probeCtx("cluster", map[string]string{"port": "8848"}))
-	for _, want := range []string{"docker ps", "inspect_ctr", "nacos-mysql", "readiness", "_NC_PORT='8848'"} {
+	for _, want := range []string{"docker ps", "inspect_ctr", "nacos-[0-9]", "readiness", "_NC_PORT='8848'"} {
 		if !strings.Contains(tail, want) {
 			t.Fatalf("tail 缺 %q:\n%s", want, tail)
 		}
@@ -136,21 +131,18 @@ func TestSummary(t *testing.T) {
 	}
 }
 
-// 端点：每台控制台；master 且无外部库时多一条 MySQL；worker 与外部库不含 MySQL。
+// 端点：每台只有一条控制台入口；数据库在集群外的已有 MySQL 上，任何角色都不产出 MySQL 端点。
 func TestEndpoints(t *testing.T) {
 	d := New()
 	master := d.Endpoints(stackkit.EndpointCtx{
 		Mode: "cluster", Host: model.StackInstanceHost{HostIP: "10.0.0.1", Role: "master"},
 		Params: map[string]string{"port": "8848"},
 	})
-	if len(master) != 2 {
-		t.Fatalf("master 应含控制台 + MySQL: %+v", master)
+	if len(master) != 1 {
+		t.Fatalf("master 只应含控制台: %+v", master)
 	}
 	if master[0].URL != "http://10.0.0.1:8848/nacos/" || master[0].Component != compNacos || master[0].Role != "master" {
 		t.Fatalf("控制台端点: %+v", master[0])
-	}
-	if master[1].URL != "jdbc:mysql://10.0.0.1:3306/nacos" || master[1].Component != compMySQL {
-		t.Fatalf("MySQL 端点: %+v", master[1])
 	}
 	worker := d.Endpoints(stackkit.EndpointCtx{
 		Mode: "cluster", Host: model.StackInstanceHost{HostIP: "10.0.0.2", Role: "worker"},
@@ -164,6 +156,6 @@ func TestEndpoints(t *testing.T) {
 		Params: map[string]string{"port": "8848", "db_host": "10.9.9.9:3306"},
 	})
 	if len(ext) != 1 {
-		t.Fatalf("外部库时不应有 MySQL 端点: %+v", ext)
+		t.Fatalf("任何情况下都不应有 MySQL 端点: %+v", ext)
 	}
 }

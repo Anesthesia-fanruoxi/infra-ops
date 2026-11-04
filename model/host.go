@@ -7,7 +7,8 @@ type Host struct {
 	Name         string `json:"name"`
 	IP           string `json:"ip"`
 	Port         int    `json:"port"`
-	Tag          string `json:"tag"`
+	Tag          string `json:"tag"`  // 主标签（= Tags 的第一个），兼容老数据与只看单标签的页面
+	Tags         string `json:"tags"` // 多标签，JSON 数组字符串（如 ["web","prod"]）
 	Remark       string `json:"remark"`
 	CredentialID int64  `json:"credential_id"`
 	Status       string `json:"status"`

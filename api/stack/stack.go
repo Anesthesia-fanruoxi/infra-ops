@@ -20,6 +20,7 @@ type stackHandler struct {
 	tplRepo   *repo.DeployRepo
 	hostRepo  *repo.HostRepo
 	credRepo  *repo.CredentialRepo
+	mysqlRepo *repo.MySQLRepo // 渲染前展开「选择的平台 MySQL 连接」用（地址 / 管理员凭据）
 	cryptoS   *icrypto.Service
 	sshC      *sshx.Client
 	bus       *eventbus.Bus
@@ -27,7 +28,7 @@ type stackHandler struct {
 }
 
 func NewStackHandler(repo *repo.StackRepo, tplRepo *repo.DeployRepo, hostRepo *repo.HostRepo,
-	credRepo *repo.CredentialRepo, cryptoS *icrypto.Service, sshC *sshx.Client,
+	credRepo *repo.CredentialRepo, mysqlRepo *repo.MySQLRepo, cryptoS *icrypto.Service, sshC *sshx.Client,
 	bus *eventbus.Bus, concurrency int) *stackHandler {
 	// 启动恢复：服务重启中断的流程标记为失败，避免实例被孤儿 run 锁死
 	if instIDs, err := repo.FailStaleRuns(); err == nil && len(instIDs) > 0 {
@@ -36,7 +37,7 @@ func NewStackHandler(repo *repo.StackRepo, tplRepo *repo.DeployRepo, hostRepo *r
 		}
 	}
 	return &stackHandler{repo: repo, tplRepo: tplRepo, hostRepo: hostRepo, credRepo: credRepo,
-		cryptoS: cryptoS, sshC: sshC, bus: bus, conc: concurrency}
+		mysqlRepo: mysqlRepo, cryptoS: cryptoS, sshC: sshC, bus: bus, conc: concurrency}
 }
 
 type stackPreflightReq struct {
@@ -61,10 +62,6 @@ type stackRunReq struct {
 	MasterHostID int64                        `json:"master_host_id"`
 	Params       map[string]string            `json:"params"`
 	HostParams   map[string]map[string]string `json:"host_params"`
-	// hub 镜像主机（可选）：>0 表示从该主机的 Docker Registry 拉取镜像，
-	// 引擎在执行前做健康校验与镜像预热；0=直连拉取。
-	HubHostID       int64 `json:"hub_host_id"`
-	HubAutoInsecure bool  `json:"hub_auto_insecure"`
 }
 
 // List GET /api/stacks

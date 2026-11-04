@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	dbconn "infra-ops/api/shared"
 	"infra-ops/model"
 	"infra-ops/store/stackkit"
 )
@@ -37,6 +38,15 @@ func validateStackTopology(d stackkit.Driver, mode *model.StackMode, n int, mast
 
 func mergeStackParams(bp model.StackBlueprint, mode string, shared, host map[string]string, defaultHome string) (map[string]string, error) {
 	merged := map[string]string{}
+	// 选了平台 MySQL 连接：db_host / db_port / 管理员凭据由 api/shared.ApplyMySQLConn
+	// 在渲染期按连接 ID 展开，表单不再伪造这些派生值 —— 这里不因它们为空判必填缺失。
+	connPicked := strings.TrimSpace(shared[dbconn.VarMySQLConn]) != ""
+	derivedByConn := map[string]bool{
+		dbconn.VarDBHost:          true,
+		dbconn.VarDBPort:          true,
+		dbconn.VarDBAdminUser:     true,
+		dbconn.VarDBAdminPassword: true,
+	}
 	apply := func(v model.StackVar) error {
 		if len(v.Modes) > 0 && !stackVarInMode(v.Modes, mode) {
 			return nil
@@ -51,7 +61,7 @@ func mergeStackParams(bp model.StackBlueprint, mode string, shared, host map[str
 		if host != nil && strings.TrimSpace(host[v.Name]) != "" {
 			val = host[v.Name]
 		}
-		if v.Required && strings.TrimSpace(val) == "" {
+		if v.Required && strings.TrimSpace(val) == "" && !(connPicked && derivedByConn[v.Name]) {
 			return fmt.Errorf("缺少必填参数: %s", v.Label)
 		}
 		merged[v.Name] = val

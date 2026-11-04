@@ -4,6 +4,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"regexp"
@@ -22,11 +23,12 @@ import (
 )
 
 const (
-	defaultPort         = 3306
-	defaultCharset      = "utf8mb4"
-	connectTimeout      = 10 * time.Second
+	defaultPort    = 3306
+	defaultCharset = "utf8mb4"
+	connectTimeout = 10 * time.Second
+	// defaultQueryTimeout 只用于「元数据读取」这类必须很快返回的辅助查询（库表列表、失败重跑 EXPLAIN 等）。
+	// 使用者手写的 SQL 不套任何客户端超时：跑多久由 MySQL 侧决定，应用侧只提供「取消」。
 	defaultQueryTimeout = 30 * time.Second
-	maxQueryTimeout     = 300 * time.Second
 	defaultRowLimit     = 1000
 	maxRowLimit         = 5000
 )
@@ -607,8 +609,51 @@ func analyzeSQL(text string) ([]string, sqlAnalysis) {
 	return stmts, analyzeStatements(stmts)
 }
 
+// sqlQueryer 是 *sql.DB 与 *sql.Conn 的公共子集：执行语句只需要这两个方法。
+// 使用者手写 SQL 固定走一条 *sql.Conn（而不是从池里随机取），这样才能拿到并记住
+// 它在服务端的 thread id，「取消」时才能精确 KILL QUERY。
+type sqlQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// connThreadID 取连接在 MySQL 服务端的 thread id（KILL QUERY 的目标）。
+func connThreadID(ctx context.Context, c *sql.Conn) (int64, error) {
+	var id int64
+	if err := c.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&id); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+// killQuery 让 MySQL 服务端中断指定 thread 上正在跑的语句。
+// 只取消本地 ctx 只是把 socket 关掉，MySQL 未必立刻感知（大表 ALTER 尤其明显），
+// 所以取消时先在服务端 KILL QUERY，再取消本地 ctx 让等待中的调用立刻返回。
+func killQuery(db *sql.DB, threadID int64) error {
+	if threadID <= 0 {
+		return fmt.Errorf("无效的 thread id")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// KILL 不支持占位符，thread id 是 int64，格式化安全
+	_, err := db.ExecContext(ctx, fmt.Sprintf("KILL QUERY %d", threadID))
+	return err
+}
+
+// isInterrupted 判断错误是否来自服务端中断（KILL QUERY → MySQL Error 1317）。
+func isInterrupted(err error) bool {
+	if err == nil {
+		return false
+	}
+	var me *gomysql.MySQLError
+	if errors.As(err, &me) {
+		return me.Number == 1317
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "interrupted")
+}
+
 // queryRows 执行只读语句并拉取结果集，超过 limit 即截断。
-func queryRows(ctx context.Context, db *sql.DB, sqlText string, limit int) ([]model.MySQLResultColumn, [][]interface{}, bool, error) {
+func queryRows(ctx context.Context, db sqlQueryer, sqlText string, limit int) ([]model.MySQLResultColumn, [][]interface{}, bool, error) {
 	rows, err := db.QueryContext(ctx, sqlText)
 	if err != nil {
 		return nil, nil, false, err
@@ -659,7 +704,7 @@ func queryRows(ctx context.Context, db *sql.DB, sqlText string, limit int) ([]mo
 
 // execStatements 逐条执行切分后的语句，聚合为一次结果。
 // 只读语句产出结果集（取最后一条），写类语句累加影响行数。
-func execStatements(ctx context.Context, db *sql.DB, stmts []string, an sqlAnalysis, limit int) (*model.MySQLQueryResult, error) {
+func execStatements(ctx context.Context, db sqlQueryer, stmts []string, an sqlAnalysis, limit int) (*model.MySQLQueryResult, error) {
 	if limit <= 0 || limit > maxRowLimit {
 		limit = defaultRowLimit
 	}
@@ -720,15 +765,4 @@ func normalizeValue(v interface{}) interface{} {
 	default:
 		return v
 	}
-}
-
-// queryTimeout 归一化请求超时。
-func queryTimeout(d time.Duration) time.Duration {
-	if d <= 0 {
-		return defaultQueryTimeout
-	}
-	if d > maxQueryTimeout {
-		return maxQueryTimeout
-	}
-	return d
 }

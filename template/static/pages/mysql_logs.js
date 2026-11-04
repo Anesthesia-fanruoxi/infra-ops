@@ -53,8 +53,11 @@ window.MySQLLogs = {
     <el-table-column type="expand">
       <template #default="{row}">
         <div class="mysql-logs-detail">
-          <div class="mysql-logs-detail-label">执行的语句</div>
-          <pre class="mysql-ddl">{{ row.sql }}</pre>
+          <div class="mysql-logs-detail-label">
+            <span>执行的语句</span>
+            <el-button text size="small" @click="copySql(row.sql)">复制</el-button>
+          </div>
+          <pre class="mysql-ddl mysql-sql" v-html="sqlHtml(row.sql)"></pre>
           <div class="mysql-logs-detail-meta">
             <span>类型 {{ row.sql_type }}{{ row.statement_count > 1 ? ' · 共 ' + row.statement_count + ' 条语句' : '' }}</span>
             <span>模式 {{ row.mode === 'write' ? '可写' : '只读' }}</span>
@@ -124,6 +127,17 @@ window.MySQLLogs = {
     if (this.tab === 'sql') this.load()
   },
   methods: {
+    // sqlHtml 慢日志语句的高亮（可能是 DDL，也可能是普通 SQL）
+    sqlHtml(text) {
+      if (window.highlightSQL) return window.highlightSQL(text)
+      return String(text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    },
+    // copySql 复制慢日志里的原始语句（可能是 DDL，也可能是普通 SQL）
+    copySql(text) {
+      if (!text) { this.$message.warning('没有可复制的语句'); return }
+      if (!window.copyText) { this.$message.error('复制组件未加载（clipboard.js），请重启应用'); return }
+      window.copyText(text, '已复制语句')
+    },
     switchTab(t) {
       if (this.tab === t) return
       this.tab = t

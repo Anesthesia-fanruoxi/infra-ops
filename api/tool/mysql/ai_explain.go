@@ -167,9 +167,9 @@ func (h *Handler) AnalyzeExplain(c *gin.Context) {
 	}
 
 	// 重跑 EXPLAIN 取当前执行计划（与 metrics 的解读同口径：不信前端快照），
-	// 随后在同一个查询超时内补取相关表结构与统计（information_schema 元信息）；
+	// 随后在同一个辅助查询超时内补取相关表结构与统计（information_schema 元信息）；
 	// 两者都只有结构与统计，不含业务行数据；AI 调用不套查询超时（按 AI 配置，默认 90s）。
-	qctx, qcancel := context.WithTimeout(c.Request.Context(), queryTimeout(0))
+	qctx, qcancel := context.WithTimeout(c.Request.Context(), defaultQueryTimeout)
 	sess, err := h.openForSchema(conn, strings.TrimSpace(req.Schema))
 	if err != nil {
 		qcancel()

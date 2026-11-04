@@ -14,6 +14,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -29,15 +30,47 @@ const (
 	archiveMaxEntries    = 5000    // 条目数
 )
 
+// archiveKind 读文件头判断真实容器格式（"zip" / "gzip" / "tar" / ""）。
+//
+// **不能信扩展名**：`tar cvf a.tar.gz` 生成的是未压缩 tar（gzip 那步没执行），
+// 按后缀走 gzip.NewReader 就是用户看到的那条 "gzip: invalid header"。
+// tar 的 magic 在 offset 257（"ustar"），所以要读满 512 字节。
+func archiveKind(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	buf := make([]byte, 512)
+	n, _ := io.ReadFull(f, buf) // 小文件会返回 ErrUnexpectedEOF，但 n 有效
+	if n >= 4 && buf[0] == 'P' && buf[1] == 'K' {
+		return "zip"
+	}
+	if n >= 2 && buf[0] == 0x1f && buf[1] == 0x8b {
+		return "gzip"
+	}
+	// POSIX 是 "ustar\0"，GNU 是 "ustar  \0"；取前 5 字节两者都覆盖
+	if n >= 262 && string(buf[257:262]) == "ustar" {
+		return "tar"
+	}
+	return ""
+}
+
 // openSource 打开一个本地文件作为导入来源：压缩包先解压（filter 过滤包内条目），
 // 其余按内容分派（filter 对普通文件无意义，忽略）。
 func openSource(path, filter string) (recordSource, error) {
-	lower := strings.ToLower(path)
-	switch {
-	case strings.HasSuffix(lower, ".zip"),
-		strings.HasSuffix(lower, ".tar.gz"),
-		strings.HasSuffix(lower, ".tgz"):
+	// 先看真实内容：tar 包被命名成 .tar.gz、或直接叫 .tar 的情况都能认出来
+	switch archiveKind(path) {
+	case "zip", "gzip", "tar":
 		return newZipSource(path, filter)
+	}
+	// 内容认不出来但后缀像压缩包（损坏/空文件）：交给压缩包分支报明确错误，
+	// 而不是当文本读进去产生一堆乱码
+	lower := strings.ToLower(path)
+	for _, ext := range []string{".zip", ".tar.gz", ".tgz", ".tar"} {
+		if strings.HasSuffix(lower, ext) {
+			return newZipSource(path, filter)
+		}
 	}
 	return newFileSource(path, "")
 }
@@ -77,6 +110,19 @@ type zipEntry struct {
 	name string // 包内相对路径（展示与排错用）
 }
 
+// explainArchiveErr 把底层的 IO 截断错误翻译成用户能照着排查的话。
+//
+// `unexpected EOF` 出现在解压中途，几乎都不是代码问题：压缩没跑完、文件传到一半、
+// 或打包时源文件正在被截断（tar 的 "file changed as we read it"）。原文直接抛给用户
+// 只会得到「为什么修了还报错」，所以这里给出验证是哪个环节坏的。
+func explainArchiveErr(err error) error {
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return fmt.Errorf("压缩包不完整（%v）：通常是压缩还没结束、文件传输中断，或打包时源文件正在被写。"+
+			"请在源机先校验：gzip -t 文件名（无输出=完好），再 tar tzf 文件名 | tail -1 看能否列到最后一个文件", err)
+	}
+	return err
+}
+
 // zipSource 把压缩包内多个文件的记录串成一条流。
 type zipSource struct {
 	tmpDir string
@@ -104,14 +150,20 @@ func newZipSource(p, filter string) (*zipSource, error) {
 		return nil, fmt.Errorf("创建临时目录失败: %w", err)
 	}
 	s := &zipSource{tmpDir: tmpDir, filter: filter}
-	if strings.HasSuffix(strings.ToLower(p), ".zip") {
+	// 按**内容**分派，不看后缀：扩展名经常骗人（见 extractTar 注释）
+	switch archiveKind(p) {
+	case "zip":
 		err = s.extractZip(p)
-	} else {
+	case "gzip":
 		err = s.extractTarGz(p)
+	case "tar":
+		err = s.extractTar(p)
+	default:
+		err = fmt.Errorf("无法识别的压缩格式：既不是 zip、gzip(.tar.gz/.tgz)，也不是未压缩的 tar")
 	}
 	if err != nil {
 		s.Close()
-		return nil, err
+		return nil, explainArchiveErr(err)
 	}
 	if len(s.files) == 0 {
 		s.Close()
@@ -186,8 +238,25 @@ func (s *zipSource) extractTarGz(path string) error {
 		return fmt.Errorf("打开 gzip 失败: %w", err)
 	}
 	defer gz.Close()
+	return s.walkTar(tar.NewReader(gz))
+}
 
-	tr := tar.NewReader(gz)
+// extractTar 读**未压缩**的 tar。
+//
+// 必须单独一条路：`tar cvf a.tar.gz` 这种写法生成的是纯 tar（gzip 那步根本没执行），
+// 或者先 tar 再改名。按扩展名直接 gzip.NewReader 必然报 "gzip: invalid header"。
+// pigz 产出的仍是标准 gzip 流，走 extractTarGz 即可，不需要额外支持。
+func (s *zipSource) extractTar(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return s.walkTar(tar.NewReader(f))
+}
+
+// walkTar tar 条目遍历（gzip 与纯 tar 共用同一套解压/过滤/限额逻辑）。
+func (s *zipSource) walkTar(tr *tar.Reader) error {
 	var total int64
 	for {
 		hdr, err := tr.Next()

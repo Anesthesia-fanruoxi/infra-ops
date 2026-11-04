@@ -45,10 +45,10 @@ const (
 // public.ecr.aws 上是同一制品（manifest digest 与 ghcr 完全一致），
 // 实测 4.19MB/s，129MB 用 52 秒拉完。
 const (
-	trivyDBRepoECR   = "public.ecr.aws/aquasecurity/trivy-db:2"
-	trivyDBRepoGHCR  = "ghcr.io/aquasecurity/trivy-db:2"
-	trivyJavaDBECR   = "public.ecr.aws/aquasecurity/trivy-java-db:1"
-	trivyJavaDBGHCR  = "ghcr.io/aquasecurity/trivy-java-db:1"
+	trivyDBRepoECR  = "public.ecr.aws/aquasecurity/trivy-db:2"
+	trivyDBRepoGHCR = "ghcr.io/aquasecurity/trivy-db:2"
+	trivyJavaDBECR  = "public.ecr.aws/aquasecurity/trivy-java-db:1"
+	trivyJavaDBGHCR = "ghcr.io/aquasecurity/trivy-java-db:1"
 	// 本地库超过这个年龄才尝试联网更新：内网/弱网环境下每次扫描都去拉库会白等 5 分钟超时
 	dbFreshWindow = 24 * time.Hour
 )
@@ -111,12 +111,27 @@ type trivyReport struct {
 		RepoDigests []string `json:"RepoDigests"`
 		ImageID     string   `json:"ImageID"`
 	} `json:"Metadata"`
-	Results []struct {
-		Target          string       `json:"Target"`
-		Class           string       `json:"Class"`
-		Type            string       `json:"Type"`
-		Vulnerabilities []trivyVuln  `json:"Vulnerabilities"`
-	} `json:"Results"`
+	Results []trivyResult `json:"Results"`
+}
+
+// trivyResult 一个扫描目标（镜像里的某个包集合 / 源码里的某个 manifest）。
+//
+// Type 是依赖生态（golang / npm / pom / pip…），Class 是 os-pkgs 与 lang-pkgs 的分界：
+// 我们只收 lang-pkgs —— OS 包漏洞与服务实际暴露面几乎无关（见 convertReport 注释）。
+type trivyResult struct {
+	Target          string         `json:"Target"`
+	Class           string         `json:"Class"`
+	Type            string         `json:"Type"`
+	Packages        []trivyPackage `json:"Packages"`
+	Vulnerabilities []trivyVuln    `json:"Vulnerabilities"`
+}
+
+// trivyPackage --list-all-pkgs 时给出的依赖清单，只用来统计「这个服务有多少依赖」。
+// Relationship 为 root 的是项目自身（go.mod 的主模块），不计入依赖数。
+type trivyPackage struct {
+	Name         string `json:"Name"`
+	Version      string `json:"Version"`
+	Relationship string `json:"Relationship"`
 }
 
 type trivyVuln struct {
@@ -128,7 +143,15 @@ type trivyVuln struct {
 	Severity         string `json:"Severity"`
 	Title            string `json:"Title"`
 	PrimaryURL       string `json:"PrimaryURL"`
-	CVSS             map[string]struct {
+	// VendorIDs 是厂商库的编号（Go 是 GO-2026-xxxx，与 CVE 互为别名）。
+	// 工程师通常按 GO-xxxx 搜，落进 aliases 才能被搜到。
+	VendorIDs []string `json:"VendorIDs"`
+	// Description 上游公告原文（英文，几百字）：AI 逐条解释成因靠它，不是靠猜标题。
+	Description string `json:"Description"`
+	// Relationship：direct / indirect（源码扫描时 trivy 会算依赖树；镜像扫描通常为空）。
+	// indirect 的漏洞只能等上游发版，对「我该改哪个依赖」没有指导意义，前端要能区分。
+	Relationship string `json:"Relationship"`
+	CVSS         map[string]struct {
 		V3Score float64 `json:"V3Score"`
 		V2Score float64 `json:"V2Score"`
 	} `json:"CVSS"`
@@ -254,6 +277,9 @@ func (h *Handler) runTrivy(bin string, opt scanOptions) (*trivyReport, error) {
 		"--format", "json",
 		"--quiet",
 		"--scanners", "vuln",
+		// 只收第三方依赖（language packages）。OS 包（glibc / openssl / bash…）的漏洞
+		// 只有在服务真的对外暴露对应协议时才可利用，混进结果只会把「该升级的那个库」埋掉。
+		"--pkg-types", "library",
 		"--no-progress",
 		"--timeout", "15m",
 		"--cache-dir", trivyCacheDir,
@@ -327,22 +353,56 @@ func friendlyTrivyError(stderr string, runErr error) string {
 	return "扫描失败：" + truncRunes(raw, 600)
 }
 
+// reportSummary trivy 报告里真正要落库的部分。
+type reportSummary struct {
+	Digest     string
+	OSFamily   string
+	OSVersion  string
+	Vulns      []model.ContainerVuln
+	Ecosystems []string // 去重后的生态（go / npm / maven…），按发现顺序
+	PkgCount   int      // 解析到的依赖总数（唯一 name@version）
+}
+
 // convertReport 把 trivy 报告转成落库结构（OSV 口径）。
-func convertReport(rep *trivyReport) (digest, osFamily, osVersion string, vulns []model.ContainerVuln) {
-	osFamily = strings.ToLower(rep.Metadata.OS.Family)
-	osVersion = rep.Metadata.OS.Name
+//
+// 只收 lang-pkgs：扫描参数已经加了 --pkg-types library，正常不会有 OS 包；
+// 这里再按 Class 兜一次，避免老版本 trivy 忽略该参数时把 OS 包混进来。
+func convertReport(rep *trivyReport) reportSummary {
+	out := reportSummary{
+		OSFamily:  strings.ToLower(rep.Metadata.OS.Family),
+		OSVersion: rep.Metadata.OS.Name,
+	}
 	for _, d := range rep.Metadata.RepoDigests {
 		if i := strings.LastIndex(d, "@"); i >= 0 {
-			digest = d[i+1:]
+			out.Digest = d[i+1:]
 			break
 		}
 	}
-	if digest == "" {
-		digest = rep.Metadata.ImageID
+	if out.Digest == "" {
+		out.Digest = rep.Metadata.ImageID
 	}
 
 	seen := map[string]bool{}
+	pkgs := map[string]bool{}
+	ecoSeen := map[string]bool{}
+
+outer:
 	for _, res := range rep.Results {
+		if res.Class != "" && res.Class != "lang-pkgs" {
+			continue
+		}
+		eco := ecosystemOf(res.Type)
+		if eco != "" && !ecoSeen[eco] {
+			ecoSeen[eco] = true
+			out.Ecosystems = append(out.Ecosystems, eco)
+		}
+		for _, p := range res.Packages {
+			// root 是项目自身（go.mod 的主模块），算进「依赖数」会让数字虚高 1
+			if p.Name == "" || p.Relationship == "root" {
+				continue
+			}
+			pkgs[p.Name+"@"+p.Version] = true
+		}
 		for _, v := range res.Vulnerabilities {
 			// 同一 CVE 可能在多个 Target 下重复出现（如 openssl 与 libssl），
 			// 但包名 + 版本不同就是不同的事实，按三元组去重
@@ -351,25 +411,60 @@ func convertReport(rep *trivyReport) (digest, osFamily, osVersion string, vulns 
 				continue
 			}
 			seen[key] = true
-			vulns = append(vulns, model.ContainerVuln{
-				VulnID:    v.VulnerabilityID,
-				PkgName:   v.PkgName,
-				PkgPath:   v.PkgPath,
-				Installed: v.InstalledVersion,
-				Fixed:     v.FixedVersion,
-				Severity:  normalizeSeverity(v.Severity),
-				CVSS:      maxCVSS(v.CVSS),
-				Title:     truncRunes(v.Title, 300),
-				URL:       v.PrimaryURL,
-				Target:    res.Target,
-				Class:     res.Class,
+			out.Vulns = append(out.Vulns, model.ContainerVuln{
+				VulnID:       v.VulnerabilityID,
+				Aliases:      v.VendorIDs,
+				PkgName:      v.PkgName,
+				PkgPath:      v.PkgPath,
+				Installed:    v.InstalledVersion,
+				Fixed:        v.FixedVersion,
+				Severity:     normalizeSeverity(v.Severity),
+				CVSS:         maxCVSS(v.CVSS),
+				Title:        truncRunes(v.Title, 300),
+				Description:  truncRunes(v.Description, 400),
+				URL:          v.PrimaryURL,
+				Target:       res.Target,
+				Class:        res.Class,
+				Ecosystem:    eco,
+				Relationship: strings.ToLower(strings.TrimSpace(v.Relationship)),
 			})
-			if len(vulns) >= maxVulnsPerScan {
-				return digest, osFamily, osVersion, vulns
+			if len(out.Vulns) >= maxVulnsPerScan {
+				break outer
 			}
 		}
 	}
-	return digest, osFamily, osVersion, vulns
+	out.PkgCount = len(pkgs)
+	return out
+}
+
+// ecosystemOf 把 trivy 的 Target Type 归一到「语言生态」，用于按生态聚合与展示。
+// 不认识的原样返回（小写），至少不会丢信息。
+func ecosystemOf(t string) string {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "golang", "go", "gobinary", "gomod":
+		return "golang"
+	case "npm", "yarn", "pnpm", "bun":
+		return "npm"
+	case "pom", "gradle", "maven", "jar", "sbt":
+		return "maven"
+	case "pip", "pipenv", "poetry", "uv", "conda-pkg", "python-pkg":
+		return "pypi"
+	case "gem", "bundler":
+		return "ruby"
+	case "cargo", "cargo-lock":
+		return "rust"
+	case "composer":
+		return "php"
+	case "nuget", "dotnet-core", "packages-lock":
+		return "nuget"
+	case "pub":
+		return "dart"
+	case "cocoapods", "swift":
+		return "swift"
+	case "conan":
+		return "c/c++"
+	}
+	return strings.ToLower(strings.TrimSpace(t))
 }
 
 // normalizeSeverity 统一成大写五档，未知一律 UNKNOWN（前端按它配色）。

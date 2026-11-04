@@ -44,7 +44,7 @@ window.TemplatesPage = {
     <template v-if="mode==='table'">
       <el-table :data="filtered" style="width:100%" v-loading="loading" class="tpl-table">
         <el-table-column label="模板名称" min-width="180">
-          <template #default="{row}"><span style="font-weight:600">{{row.name}}</span><el-tag v-if="row.is_builtin" size="small" type="info" style="margin-left:8px">内置</el-tag></template>
+          <template #default="{row}"><span style="font-weight:600">{{row.name}}</span><el-tag v-if="row.is_builtin" size="small" type="info" style="margin-left:8px">内置</el-tag><el-tag v-if="row.target==='k8s'" size="small" type="primary" effect="plain" style="margin-left:6px">K8s</el-tag></template>
         </el-table-column>
         <el-table-column label="分类" width="120">
           <template #default="{row}">
@@ -84,6 +84,7 @@ window.TemplatesPage = {
           <div class="tpl-card-head">
             <strong class="tpl-card-name" :title="t.name">{{t.name}}</strong>
             <div class="tpl-card-badges">
+              <span v-if="t.target==='k8s'" class="tpl-badge k8s" title="在 K8s 控制面生成清单并 apply">K8s</span>
               <span v-if="t.is_builtin" class="tpl-badge builtin">内置</span>
               <span v-else class="tpl-badge custom">自定义</span>
               <span class="tpl-badge cat" :title="'分类：' + (t.category || '未分类')">{{t.category || '未分类'}}</span>
@@ -124,14 +125,15 @@ window.TemplatesPage = {
         <el-form-item label="模板名称" prop="name" required>
           <el-input v-model="editing.name" placeholder="如：nginx_reload" :disabled="viewMode" />
         </el-form-item>
+        <el-form-item label="执行目标">
+          <el-select v-model="editing.target" :disabled="viewMode" style="width:100%">
+            <el-option label="主机（Docker / 二进制）" value="host" />
+            <el-option label="K8s 集群（控制面生成清单并 apply）" value="k8s" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="功能分类">
           <el-select v-model="editing.category" :disabled="viewMode" placeholder="选择分类" style="width:100%" filterable allow-create>
             <el-option v-for="c in categoryOptions" :key="c" :label="c" :value="c" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="类型标签">
-          <el-select v-model="editing.tags" :disabled="viewMode" multiple filterable allow-create default-first-option placeholder="如：关系型/缓存/时序/搜索（可自定义，卡片小徽标）" style="width:100%">
-            <el-option v-for="tg in tagOptions" :key="tg" :label="tg" :value="tg" />
           </el-select>
         </el-form-item>
         <el-form-item label="类型标签">
@@ -236,7 +238,7 @@ window.TemplatesPage = {
       keyword: '',
       categoryOptions: ['系统', '工具', '数据库', '消息队列', '配置注册中心', '对象存储', '监控', '可视化', '其他'],
       tagOptions: ['关系型', '文档型', '缓存', 'KV', '时序', '搜索', '分析', 'OLAP', '对象存储', '向量', '监控', '消息'],
-      editing: { name: '', description: '', category: '其他', tags: [], script: '', variables: [], requires: [], configs: [] },
+      editing: { name: '', description: '', category: '其他', target: 'host', tags: [], script: '', variables: [], requires: [], configs: [] },
       formRules: {
         name: [{ required: true, message: '请输入模板名称', trigger: 'blur' }],
         script: [{ required: true, message: '请输入脚本内容', trigger: 'blur' }]
@@ -357,15 +359,15 @@ window.TemplatesPage = {
     openDialog(row) {
       this.viewMode = false
       if (row) {
-        this.editing = { ...row, tags: [...(row.tags || [])], variables: (row.variables || []).map(v => ({...v})), requires: (row.requires || []).map(d => ({...d})), configs: (row.configs || []).map(c => ({...c})) }
+        this.editing = { ...row, target: row.target || 'host', tags: [...(row.tags || [])], variables: (row.variables || []).map(v => ({...v})), requires: (row.requires || []).map(d => ({...d})), configs: (row.configs || []).map(c => ({...c})) }
       } else {
-        this.editing = { name: '', description: '', category: '其他', tags: [], script: '', variables: [], requires: [], configs: [] }
+        this.editing = { name: '', description: '', category: '其他', target: 'host', tags: [], script: '', variables: [], requires: [], configs: [] }
       }
       this.dlgVisible = true
     },
     openView(row) {
       this.viewMode = true
-      this.editing = { ...row, tags: [...(row.tags || [])], variables: (row.variables || []).map(v => ({...v})), requires: (row.requires || []).map(d => ({...d})), configs: (row.configs || []).map(c => ({...c})) }
+      this.editing = { ...row, target: row.target || 'host', tags: [...(row.tags || [])], variables: (row.variables || []).map(v => ({...v})), requires: (row.requires || []).map(d => ({...d})), configs: (row.configs || []).map(c => ({...c})) }
       this.dlgVisible = true
     },
     addVar() { this.editing.variables.push({ name: '', label: '', default: '', required: false }) },
@@ -390,7 +392,7 @@ window.TemplatesPage = {
       }
       this.saving = true
       try {
-        const body = { name: this.editing.name, description: this.editing.description, category: this.editing.category, tags: this.editing.tags, script: this.editing.script, variables: this.editing.variables, requires: this.editing.requires, configs: this.editing.configs }
+        const body = { name: this.editing.name, description: this.editing.description, category: this.editing.category, target: this.editing.target || 'host', tags: this.editing.tags, script: this.editing.script, variables: this.editing.variables, requires: this.editing.requires, configs: this.editing.configs }
         if (this.editing.id) { await api.put('/deploy/templates/' + this.editing.id, body) }
         else { await api.post('/deploy/templates', body) }
         ElMessage.success('保存成功'); this.dlgVisible = false; this.load()
@@ -406,7 +408,7 @@ window.TemplatesPage = {
       }).catch(() => {})
     },
     async duplicate(row) {
-      const body = { name: row.name + ' (副本)', description: row.description, category: row.category || '其他', tags: [...(row.tags || [])], script: row.script, variables: (row.variables || []).map(v => ({...v})), requires: (row.requires || []).map(d => ({...d})), configs: (row.configs || []).map(c => ({...c})) }
+      const body = { name: row.name + ' (副本)', description: row.description, category: row.category || '其他', target: row.target || 'host', tags: [...(row.tags || [])], script: row.script, variables: (row.variables || []).map(v => ({...v})), requires: (row.requires || []).map(d => ({...d})), configs: (row.configs || []).map(c => ({...c})) }
       try {
         await api.post('/deploy/templates', body)
         ElMessage.success('已创建副本'); this.load()

@@ -13,6 +13,7 @@ import (
 	"infra-ops/common/crypto"
 	"infra-ops/model"
 	"infra-ops/store/repo"
+	"infra-ops/store/setting"
 )
 
 // 同步参数（§6.2 / §6.3）。
@@ -44,17 +45,21 @@ type viewSyncManager struct {
 	esRepo   *repo.ESRepo
 	viewRepo *repo.ESViewRepo
 	lock     *syncLock
+	settings *setting.SettingsRepo // 自动任务总开关（设置页）
 }
 
 // NewViewSyncManager 构造后台同步管理器。
-func NewViewSyncManager(cs *crypto.Service, esRepo *repo.ESRepo, vr *repo.ESViewRepo) *viewSyncManager {
-	return &viewSyncManager{crypto: cs, esRepo: esRepo, viewRepo: vr, lock: &syncLock{}}
+func NewViewSyncManager(cs *crypto.Service, esRepo *repo.ESRepo, vr *repo.ESViewRepo, settingsRepo *setting.SettingsRepo) *viewSyncManager {
+	return &viewSyncManager{crypto: cs, esRepo: esRepo, viewRepo: vr, lock: &syncLock{}, settings: settingsRepo}
 }
 
 // Run 以后台循环运行：启动延迟 10s 一次，此后每 4h 一轮；ticker 串行发起，轮次不重叠。
+// 设置页关闭「自动探活」后每轮都跳过（手动刷新不受影响）。
 func (m *viewSyncManager) Run(ctx context.Context) {
 	time.Sleep(esSyncStartupDelay)
-	m.round(ctx)
+	if m.autoEnabled() {
+		m.round(ctx)
+	}
 	ticker := time.NewTicker(esSyncInterval)
 	defer ticker.Stop()
 	for {
@@ -62,9 +67,20 @@ func (m *viewSyncManager) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if !m.autoEnabled() {
+				continue
+			}
 			m.round(ctx)
 		}
 	}
+}
+
+// autoEnabled 后台自动同步是否启用；未装配设置仓储时按启用处理。
+func (m *viewSyncManager) autoEnabled() bool {
+	if m.settings == nil {
+		return true
+	}
+	return m.settings.AutoProbeEnabled()
 }
 
 // round 一轮全量同步：遍历全部连接，逐连接内并行拉取各视图，再单事务批量入库。

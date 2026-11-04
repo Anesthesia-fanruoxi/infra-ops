@@ -20,10 +20,20 @@
   <script src="/static/wails-shim.js"></script>
   <!-- 统一错误出口：app.js 的拦截器与全局 error/unhandledrejection 都经它弹出（必须早于 app.js 装载） -->
   <script src="/static/error_notice.js"></script>
+  <!-- 公共一键复制（DDL / 命令 / 报告代码块共用；所有浏览器 API 都在函数体内取用） -->
+  <script src="/static/clipboard.js"></script>
+  <!-- SQL 语法高亮（MySQL 表详情 DDL / 慢日志语句共用） -->
+  <script src="/static/sql_highlight.js"></script>
   <!-- 共享 Markdown 渲染（主机安全的 AI 报告与文档速览共用，必须先于页面脚本装载） -->
   <script src="/static/markdown.js"></script>
   <!-- AI 输出高亮：把模型结论里的数值 / 风险 / 正常 / 注意词与标识符着色（AI 面板 v-html 用） -->
   <script src="/static/ai_highlight.js"></script>
+  <!-- 配置正文的格式识别 / 排版 / 着色（Nacos 配置控制台用：type 常为空，按 dataId 后缀兜底） -->
+  <script src="/static/config_hl.js"></script>
+  <!-- 发布前的行级 diff（Nacos 配置改完先看"改了什么"再发） -->
+  <script src="/static/config_diff.js"></script>
+  <!-- 平台 MySQL 连接选择器：部署中心与套件向导共用同一个组件（必须早于两者装载） -->
+  <script src="/static/mysql_conn_select.js"></script>
   <script src="/static/pages/overview.js"></script>
   <script src="/static/pages/hosts.js"></script>
   <script src="/static/pages/credentials.js"></script>
@@ -141,6 +151,9 @@
   <script src="/static/pages/mysql_impact.js"></script>
   <script src="/static/pages/mysql_workbench.js"></script>
   <script src="/static/pages/mysql.js"></script>
+  <!-- Nacos 工具：配置控制台先于页面（页面在 components 里引用） -->
+  <script src="/static/pages/nacos_console.js"></script>
+  <script src="/static/pages/nacos.js"></script>
   <!-- Redis 工具：共用函数 → 值预览 → key 浏览器 → 页面（顺序即依赖顺序） -->
   <script src="/static/pages/redis_util.js"></script>
   <script src="/static/pages/redis_value.js"></script>
@@ -162,6 +175,8 @@
   <script src="/static/pages/docs.js"></script>
   <!-- 设置：AI / 系统信息 / 数据表 三个页签组件先于页面装配（由 SettingsPage 以 components 引用） -->
   <script src="/static/pages/settings_ai.js"></script>
+  <script src="/static/pages/settings_deploy.js"></script>
+  <script src="/static/pages/settings_automation.js"></script>
   <script src="/static/pages/settings_system.js"></script>
   <script src="/static/pages/settings_tables.js"></script>
   <script src="/static/pages/settings_backup.js"></script>

@@ -360,7 +360,6 @@ type queryReq struct {
 	SQL       string `json:"sql" binding:"required"`
 	Schema    string `json:"schema"`
 	Limit     int    `json:"limit"`
-	TimeoutMs int    `json:"timeout_ms"`
 	Confirmed bool   `json:"confirmed"` // 已读过确认弹窗（对本次请求生效）
 }
 
@@ -373,6 +372,8 @@ type queryReq struct {
 //
 // DQL 与 SESSION 直接执行；其余按模式给出分级确认：首次请求只返回 need_confirm，
 // 用户确认后带 confirmed 重发。只读模式下的确认仅放行本次，不会切换模式。
+//
+// 执行本身不设客户端超时（跑多久由 MySQL 侧决定），要提前结束只有「取消」一条路。
 func (h *Handler) Query(c *gin.Context) {
 	conn, ok := h.getByID(c)
 	if !ok {
@@ -409,7 +410,10 @@ func (h *Handler) Query(c *gin.Context) {
 	}
 
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(c.Request.Context(), queryTimeout(time.Duration(req.TimeoutMs)*time.Millisecond))
+	// 不设客户端超时：大表 ALTER、大结果集本来就要跑几分钟，跑多久算够由 MySQL 侧决定
+	// （max_execution_time / wait_timeout 等服务器配置）。应用侧只保留一条中断路径 ——
+	// 使用者点「取消」→ CancelQuery → 服务端 KILL QUERY；客户端断开同样会取消 ctx。
+	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 	// 登记本次执行供「取消」接口中断慢 SQL；请求结束时注销（客户端断开也算取消）
 	exec := h.queryCancels.register(conn.ID, cancel)
@@ -418,23 +422,43 @@ func (h *Handler) Query(c *gin.Context) {
 	sess, err := h.openForSchema(conn, strings.TrimSpace(req.Schema))
 	if err != nil {
 		// 连不上库也算一次执行尝试：使用者确实点了执行，记录里要能看到（否则会以为没记上）
-		h.recordSQLLog(conn, req, an, mode, nil, err, time.Since(started))
+		elapsed := time.Since(started)
+		if ctx.Err() == context.Canceled {
+			h.recordSQLLog(conn, req, an, mode, nil, fmt.Errorf("已取消执行"), elapsed)
+			resp.Fail(c, resp.CodeInternal, "已取消执行")
+			return
+		}
+		h.recordSQLLog(conn, req, an, mode, nil, err, elapsed)
 		resp.Fail(c, resp.CodeInternal, err.Error())
 		return
 	}
 	defer sess.Close()
 
-	res, err := execStatements(ctx, sess.db, stmts, an, req.Limit)
+	// 固定一条连接执行：取消时要知道它在服务端的 thread id，才能精确 KILL QUERY
+	// （从池里随机取连接的话，取消只能干等 socket 断开）。
+	dbConn, err := sess.db.Conn(ctx)
 	if err != nil {
 		elapsed := time.Since(started)
-		if ctx.Err() == context.DeadlineExceeded {
-			h.recordSQLLog(conn, req, an, mode, nil, fmt.Errorf("执行超时，已中断"), elapsed)
-			resp.Fail(c, resp.CodeInternal, "执行超时，已中断")
+		if ctx.Err() == context.Canceled {
+			h.recordSQLLog(conn, req, an, mode, nil, fmt.Errorf("已取消执行"), elapsed)
+			resp.Fail(c, resp.CodeInternal, "已取消执行")
 			return
 		}
-		// 用户点了「取消」（或客户端断开）：不是故障，日志与响应统一成这个文案，
+		h.recordSQLLog(conn, req, an, mode, nil, err, elapsed)
+		resp.Fail(c, resp.CodeInternal, "取执行连接失败: "+err.Error())
+		return
+	}
+	defer dbConn.Close()
+	if tid, idErr := connThreadID(ctx, dbConn); idErr == nil {
+		h.queryCancels.attachKiller(conn.ID, exec, func() error { return killQuery(sess.db, tid) })
+	}
+
+	res, err := execStatements(ctx, dbConn, stmts, an, req.Limit)
+	if err != nil {
+		elapsed := time.Since(started)
+		// 用户点了「取消」（或客户端断开、服务端被 KILL）：不是故障，日志与响应统一成这个文案，
 		// 前端据它走轻提示而不是红色错误框
-		if ctx.Err() == context.Canceled {
+		if ctx.Err() == context.Canceled || isInterrupted(err) {
 			h.recordSQLLog(conn, req, an, mode, nil, fmt.Errorf("已取消执行"), elapsed)
 			resp.Fail(c, resp.CodeInternal, "已取消执行")
 			return
@@ -452,8 +476,9 @@ func (h *Handler) Query(c *gin.Context) {
 
 // CancelQuery POST /api/mysql/:id/query/cancel
 //
-// 中断本连接上正在执行的查询（慢 SQL 不想等了）。前端点「取消」后，挂起的
-// /query 请求会立刻以「已取消执行」返回；没有在执行时返回 canceled=false。
+// 中断本连接上正在执行的查询（慢 SQL 不想等了）。服务端先按 thread id 发
+// KILL QUERY 让 MySQL 把语句停下，再取消本地 ctx；挂起的 /query 请求会立刻以
+// 「已取消执行」返回。没有在执行时返回 canceled=false。
 func (h *Handler) CancelQuery(c *gin.Context) {
 	conn, ok := h.getByID(c)
 	if !ok {

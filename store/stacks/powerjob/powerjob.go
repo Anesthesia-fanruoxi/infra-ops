@@ -34,22 +34,29 @@ func (d *Driver) Blueprint() model.StackBlueprint {
 		Key:            "powerjob",
 		Name:           "PowerJob",
 		Category:       "service",
-		Description:    "一次成型部署 PowerJob 调度集群。指定一台引导节点，首节点自动部署 MySQL 并初始化 powerjob 库，其余节点各起一个 powerjob-server（对等集群，worker 连任一节点即可）；host 网络，控制台 7700 直通宿主机。",
+		Description:    "一次成型部署 PowerJob 调度集群。集群必须指定一个已有的 MySQL（平台不会自动创建 MySQL 实例），只需提供连接地址；平台会用该连接的管理员账号自动建库、建应用账号，表结构由首个 server 启动时自动初始化。指定一台引导节点，其余节点各起一个 powerjob-server（对等集群，worker 连任一节点即可）；host 网络，控制台 7700 直通宿主机。",
 		RequiresDocker: true,
 		Modes: []model.StackMode{
 			{
 				Key: "cluster", Label: "集群",
-				Description: "1 引导节点（含 MySQL）+ N server，全节点共享同一 MySQL（首站自动初始化表结构），worker 配置任一节点地址即可连接。",
-				MinHosts:    1, HostHint: "至少 1 台；多节点请指定一台引导节点（首台自动部署共享 MySQL）",
+				Description: "1 引导节点 + N server，全节点共享同一个外部 MySQL（地址必填，库/账号自动创建，表结构由首个 server 初始化），worker 配置任一节点地址即可连接。",
+				MinHosts:    1, HostHint: "至少 1 台；多节点请指定一台引导节点",
 				AssignMaster: true, DefaultHomeDir: "/data/powerjob",
 			},
 		},
 		SharedVars: []model.StackVar{
 			{Name: "image", Label: "PowerJob server 镜像", Default: "powerjob/powerjob-server:latest", Required: true},
+			// MySQL 必须复用已有实例：db_conn 选平台连接（值=连接 ID），留空则手填地址。
+			// 不提供 mysql_image / root_password 这类自建参数 —— 集群部署不允许平台拉起 MySQL 容器。
+			{Name: "db_conn", Label: "MySQL 连接（选平台连接，留空则手动填写地址）", Type: "mysql"},
+			{Name: "db_host", Label: "MySQL 地址（host[:port]）", Default: "", Required: true},
+			// 端口是平台的内部变量：选连接时由后端按连接展开，手填时从 db_host 的 ":port" 后缀拆出
+			{Name: "db_port", Label: "MySQL 端口（自动带出，默认 3306）", Default: "3306", Required: true, Type: "hidden"},
+			// 建库建账号需要高权限账号；选了平台连接时后两项由平台自动带出
+			{Name: "db_admin_user", Label: "MySQL 管理员账号（自动建库/建账号用）", Default: "root"},
+			{Name: "db_admin_password", Label: "MySQL 管理员密码（复用平台连接时自动带出）"},
 			{Name: "db_username", Label: "数据库用户名", Default: "powerjob", Required: true},
-			{Name: "db_password", Label: "数据库密码", Required: true},
-			{Name: "db_host", Label: "外部 MySQL 地址（host[:port]，留空自动在首节点部署）", Default: ""},
-			{Name: "mysql_image", Label: "MySQL 镜像（自动部署时用）", Default: "mysql:8.0", Required: true},
+			{Name: "db_password", Label: "数据库密码（留空自动生成 32 位）", AutoGen: "secret32"},
 			{Name: "akka_port", Label: "Akka 通信端口", Default: "10086", Required: true},
 			// 自建镜像仓库（选填）：前端渲染「自建仓库」下拉，与部署中心 hub 镜像源同源；
 			// 选中后平台统一预热并改写全部镜像参数（引擎 privatizeImages 消费本键）

@@ -1086,6 +1086,39 @@ async function collectGenRequest() {
   push('生成后提示: ' + JSON.stringify(txt(q('.mysql-ai-catalog-msg'))))
 }
 
+// ?sample：允许采样开关 —— 一次性授权：打开 → 本次目录生成请求带 allow_sample=true →
+// 请求发出即自动关回；确认框里必须明确写出「会读数据」
+async function collectSample() {
+  push('—— 允许采样开关（?sample）——')
+  await openAITab()
+  const pill = q('.mysql-ai-sample')
+  push('开关存在: ' + !!pill + ' | 文案: ' + JSON.stringify(txt(pill)))
+  if (!pill) return
+  const sw = pill.querySelector('.el-switch')
+  push('默认关闭: ' + (sw && !sw.classList.contains('is-checked') ? 'PASS' : 'FAIL'))
+  sw.click()
+  await sleep(250)
+  push('打开后: is-on=' + pill.classList.contains('is-on') + ' checked=' + sw.classList.contains('is-checked'))
+  if (P.has('samplekeep')) return // ?samplekeep：停在「已打开」状态，便于截图
+
+  window.__posts.length = 0
+  const gen = qa('.mysql-ai-catalog .el-button').find(b => b.textContent.trim() === '生成')
+  if (!gen) { push('没有「生成」按钮，无法验证请求体'); return }
+  gen.click()
+  await sleep(400)
+  const ok = qa('.el-dialog__footer .el-button').find(b => b.textContent.includes('开始生成'))
+  if (!ok) { push('没有「开始生成」按钮'); return }
+  ok.click()
+  await sleep(300)
+  const confirmText = await passConfirm()
+  push('确认框提示采样: ' + (/采样/.test(confirmText) ? 'PASS' : 'FAIL') + ' | ' + confirmText)
+  await sleep(200)
+  const p = lastPost('/ai/catalog/task')
+  push('请求体 allow_sample: ' + (p && p.body ? JSON.stringify(p.body.allow_sample) : '(没发出请求)'))
+  push('发出去后自动关回: ' + (!sw.classList.contains('is-checked') && !pill.classList.contains('is-on') ? 'PASS' : 'FAIL'))
+  await sleep(1500)
+}
+
 // ?rebuild：验证「重建」入口 —— 单库确认弹框（仅当前库）→ 标题/提示强调强制重算 → 二次确认 →
 // 请求任务带 force=true 且只带当前库
 async function collectGenRebuild() {
@@ -1349,6 +1382,7 @@ async function collectGenBackground() {
     if (AI_WRITE) await collectAIWrite()
     if (P.has('aiswitch')) await collectAIModeSwitch()
     if (P.has('gen')) await collectGenRequest()
+    if (P.has('sample')) await collectSample()
     if (P.has('rebuild')) await collectGenRebuild()
     if (P.has('switch')) await collectSwitch()
   }

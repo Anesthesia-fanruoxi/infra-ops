@@ -70,6 +70,12 @@ func RegisterTemplateServices(tplRepo *repo.DeployRepo, hostID int64, hostIP str
 		for k, v := range defaults {
 			url = strings.ReplaceAll(url, "{{"+k+"}}", v)
 		}
+		// 地址不可用时不登记：残留占位符或以冒号结尾（端口为空）的 URL 会让依赖方选到坏值。
+		// 典型场景是 K8s 模板的 NodePort 留空由集群自动分配——实际端口在 apply 之后才知道，
+		// 模板变量里是空的，真实地址由脚本写进部署目录的 endpoint.txt。
+		if strings.Contains(url, "{{") || strings.HasSuffix(strings.TrimSpace(url), ":") {
+			continue
+		}
 		if err := tplRepo.UpsertHostService(&model.HostService{
 			HostID: hostID, HostIP: hostIP, ServiceName: s.Name,
 			URL: url, Web: s.Web, TemplateID: templateID,

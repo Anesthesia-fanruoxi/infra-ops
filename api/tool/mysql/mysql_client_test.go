@@ -1,9 +1,12 @@
 package mysql
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	gomysql "github.com/go-sql-driver/mysql"
 
 	"infra-ops/model"
 )
@@ -202,16 +205,20 @@ func TestNormalizeValue(t *testing.T) {
 	}
 }
 
-// TestQueryTimeout 超时归一化：默认 30s，上限 300s。
-func TestQueryTimeout(t *testing.T) {
-	if got := queryTimeout(0); got != defaultQueryTimeout {
-		t.Fatalf("未指定应取默认值，实际 %v", got)
+// TestIsInterrupted 服务端中断（KILL QUERY → Error 1317）要能识别出来，
+// 否则「点了取消」会被当成执行失败落红色错误框。
+func TestIsInterrupted(t *testing.T) {
+	if !isInterrupted(&gomysql.MySQLError{Number: 1317, Message: "Query execution was interrupted"}) {
+		t.Fatal("Error 1317 应判为中断")
 	}
-	if got := queryTimeout(5 * time.Second); got != 5*time.Second {
-		t.Fatalf("合法值应原样返回，实际 %v", got)
+	if !isInterrupted(errors.New("Query execution was interrupted")) {
+		t.Fatal("错误文案含 interrupted 也应判为中断")
 	}
-	if got := queryTimeout(time.Hour); got != maxQueryTimeout {
-		t.Fatalf("超上限应被夹取，实际 %v", got)
+	if isInterrupted(&gomysql.MySQLError{Number: 1146, Message: "Table doesn't exist"}) {
+		t.Fatal("普通错误不应判为中断")
+	}
+	if isInterrupted(nil) {
+		t.Fatal("nil 不应判为中断")
 	}
 }
 

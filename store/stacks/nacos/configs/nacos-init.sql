@@ -1,16 +1,6 @@
--- Nacos 数据库初始化（v2.x 官方 schema，含 nacos 业务用户授权）
--- NACOS_USER_PLACEHOLDER / NACOS_PASSWORD_PLACEHOLDER 由脚本 sed 替换
-CREATE DATABASE IF NOT EXISTS `nacos`
-    DEFAULT CHARACTER SET utf8mb4
-    DEFAULT COLLATE utf8mb4_unicode_ci;
-
-DROP USER IF EXISTS 'NACOS_USER_PLACEHOLDER'@'%';
-CREATE USER IF NOT EXISTS 'NACOS_USER_PLACEHOLDER'@'%' IDENTIFIED BY 'NACOS_PASSWORD_PLACEHOLDER';
-
-REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'NACOS_USER_PLACEHOLDER'@'%';
-GRANT ALL PRIVILEGES ON `nacos`.* TO 'NACOS_USER_PLACEHOLDER'@'%';
-FLUSH PRIVILEGES;
-
+-- Nacos 数据库初始化（v2.x 官方 schema）
+-- 建库 / 建用户 / 授权已移到 node.sh（需要管理员账号，且要支持外部 MySQL），
+-- 这里只负责表结构；执行身份是业务账号，正好验证它的 DDL 权限是否够。
 SET NAMES utf8mb4;
 SET FOREIGN_KEY_CHECKS = 0;
 
@@ -232,6 +222,6 @@ CREATE TABLE `nacos`.`users`  (
   PRIMARY KEY (`username`) USING BTREE
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci ROW_FORMAT = Dynamic;
 
-INSERT INTO `nacos`.`users` VALUES ('nacos', '$2a$10$EuWPZHzz32dJN7jexM34MOeYirDdFAZm2kuWj7VEOJhhZkDrxfvUu', 1);
+INSERT INTO `nacos`.`users` VALUES ('nacos', '{{console_password_hash}}', 1);
 
 SET FOREIGN_KEY_CHECKS = 1;

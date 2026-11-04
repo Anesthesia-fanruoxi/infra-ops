@@ -24,18 +24,8 @@ func (h *deployHandler) execute(taskID int64) {
 	task, _ := h.tplRepo.GetTask(taskID) // 用于成功后写入主机安装标记
 	tpl, _ := h.tplRepo.GetTemplate(task.TemplateID)
 
-	// hub 镜像源：执行前串行做健康校验 + 镜像预热，任一失败整体中止（不回退直连拉取）
-	hubHostID, hubAddr, hubAutoInsecure := int64(0), "", false
-	if task != nil && task.HubHostID > 0 {
-		hubHostID = task.HubHostID
-		hubAutoInsecure = hubFlagFromParams(task.ParamsJSON)
-		if addr, msg := h.hubPhase(taskID, task); msg != "" {
-			h.abortAllHosts(taskID, records, msg)
-			return
-		} else {
-			hubAddr = addr
-		}
-	}
+	// 镜像由各目标机自行拉取：平台不做预热门/镜像中转。
+	// 拉不到就是目标机网络或 docker login 的问题，脚本会把原始报错留在日志里。
 
 	var mu sync.Mutex
 	successCnt, failCnt := 0, 0
@@ -124,7 +114,13 @@ func (h *deployHandler) execute(taskID int64) {
 			}
 			var params map[string]string
 			_ = json.Unmarshal([]byte(rec.ParamsJSON), &params)
-			rendered, rerr := RenderScript(tpl.Script, tpl.Variables, params)
+			// 平台 MySQL 连接展开（返回渲染期副本：解密出的密码不写回任务参数）
+			renderParams, perr := shared.ApplyMySQLConn(params, h.mysqlRepo, h.cryptoS)
+			if perr != nil {
+				publish(rec, "failed", "", "执行参数不可用: "+perr.Error())
+				return
+			}
+			rendered, rerr := RenderScript(tpl.Script, tpl.Variables, renderParams)
 			// 自定义配置覆盖：若用户提供了非空内容，渲染期替换默认写入块
 			rendered = applyConfigOverrides(rendered, tpl, params)
 			if rerr != nil {
@@ -138,12 +134,10 @@ func (h *deployHandler) execute(taskID int64) {
 				publish(rec, "failed", "", "前置依赖不满足："+hint)
 				return
 			}
-			// hub 模式：目标机（hub 自身除外）须信任 hub 仓库地址（HTTP 明文仓库的硬前提）
-			if hubHostID > 0 && rec.HostID != hubHostID {
-				if hint := h.ensureInsecureRegistry(taskID, rec, hubAddr, hubAutoInsecure); hint != "" {
-					publish(rec, "failed", "", hint)
-					return
-				}
+			// 离线资产：优先把平台本地已有的文件推到目标机，脚本检测到文件已存在就不再下载。
+			// 未上传/分发失败只记日志，脚本保留现场下载兜底，不阻塞本次部署。
+			for _, line := range pushTemplateAssets(h, tpl, rec.HostID, params) {
+				h.appendLog(taskID, rec.HostID, rec.HostIP, line)
 			}
 			h.appendLog(taskID, rec.HostID, rec.HostIP, "开始执行")
 			output, execErr := h.execOnHost(rec.HostID, rendered, onLog)
@@ -203,42 +197,4 @@ func extractSelfReportedName(output string) string {
 		return ""
 	}
 	return name
-}
-
-// hubPhase hub 镜像源执行前阶段（串行）：健康校验（复用 Registry 模板口径）→ 逐镜像预热。
-// 返回 (hub 远程地址, "") 表示通过；非空第二值为失败原因，整个任务中止。
-func (h *deployHandler) hubPhase(taskID int64, task *model.DeployTask) (string, string) {
-	images := hubImagesFromParams(task.ParamsJSON)
-	if len(images) == 0 {
-		return "", "任务未记录原始镜像清单，无法在 hub 上预热"
-	}
-	logf := func(ip, text string) { h.appendLog(taskID, task.HubHostID, ip, text) }
-	return RunHubStage(h.hubDeps(), task.HubHostID, images, logf)
-}
-
-// abortAllHosts hub 阶段失败：全部主机记录置 failed、日志留痕、任务落终态。
-func (h *deployHandler) abortAllHosts(taskID int64, records []repo.HostRecord, msg string) {
-	for _, rec := range records {
-		_ = h.tplRepo.UpdateHostStatus(rec.RecID, "failed", "", msg)
-		h.appendLog(taskID, rec.HostID, rec.HostIP, msg)
-		if h.bus != nil {
-			h.bus.Publish(eventbus.TopicDeployProgress, deployProgress{
-				TaskID: taskID, HostID: rec.HostID, Status: "failed", Error: msg,
-				Total: len(records), TaskStatus: "running",
-			})
-		}
-	}
-	finalStatus, _ := h.tplRepo.FinishTask(taskID)
-	if h.bus != nil {
-		h.bus.Publish(eventbus.TopicDeployProgress, deployProgress{
-			TaskID: taskID, Status: "finished", FailCnt: len(records), Total: len(records), TaskStatus: finalStatus,
-		})
-	}
-}
-
-// ensureInsecureRegistry 目标机预检：Docker 须信任 hub 地址（HTTP 明文仓库的硬前提）。
-// 未信任时按 auto 决定自动写 daemon.json + 重启 Docker，或按前置依赖失败并提示。
-func (h *deployHandler) ensureInsecureRegistry(taskID int64, rec repo.HostRecord, addr string, auto bool) string {
-	logf := func(ip, text string) { h.appendLog(taskID, rec.HostID, ip, text) }
-	return EnsureInsecureRegistryWith(h.hubDeps(), rec.HostID, addr, auto, logf)
 }

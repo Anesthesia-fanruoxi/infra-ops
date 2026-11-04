@@ -14,9 +14,8 @@
       sharedParams: {}, hostParams: {},
       deploying: false, wizardVisible: false, wizardOp: 'create', clusterName: '',
       catFilter: 'all',
-      // 镜像源（平台级能力，全部 Docker 套件通用）：direct=直连拉取，hub=从已部署 Docker Registry 的主机拉取
-      hubMode: 'direct', hubHostId: null, hubAutoInsecure: false,
-      registries: [], registriesLoading: false, registriesLoaded: false,
+      // 平台 MySQL 连接候选（Type=mysql 变量消费）：部署需要 MySQL 的套件时按需加载
+      mysqlConns: [], mysqlConnsLoading: false, mysqlConnsLoaded: false,
       targetInstance: null, memberHostIds: new Set(),
       scaleInProtected: {}, instPlan: null, opPlan: null, opPlanErr: '', opPlanLoading: false,
       instances: [], instancesLoading: false,
@@ -59,27 +58,26 @@
     visibleStacks() {
       return this.stacks.filter(this.activeCatTab.match)
     },
-    // —— 镜像源（第 3 步，唯一入口）——
-    // 由套件声明的 Type=registry 变量渲染成「自建仓库」下拉（tpl-wizard 第 3 步），
-    // 候选 = 主机台账里在线 Docker Registry（/deploy/registries）。第 2 步不再有镜像源栏。
-    onlineRegistries() {
-      return this.registries.filter(r => r.status === 'online')
+    // —— 镜像源 ——
+    // 平台不做镜像中转/预热：各目标机直接从源仓库拉取，拉不到由目标机的网络与登录态决定。
+    // —— 平台 MySQL 连接（Type=mysql）——
+    // 部署需要 MySQL 的套件时，表单上只出现一个「MySQL 连接」下拉：
+    // 选平台已保存的连接，或选手动填写。选连接时把地址与管理员账号回写到
+    // db_host / db_admin_user（只是表单便利，也保证必填校验通过），
+    // 密码不经过前端：渲染脚本时后端按连接 ID 解密注入。
+    mysqlVar() {
+      return (this.selectedStack?.shared_vars || []).find(v => v.type === 'mysql') || null
     },
-    // 自建仓库变量（Type=registry）：套件声明式挂载，骨架零套件分支
-    registryVars() {
-      return (this.selectedStack?.shared_vars || []).filter(v => v.type === 'registry')
+    // 连接下拉的选中值（0 = 手动填写）
+    mysqlPick() {
+      const v = this.mysqlVar
+      return v ? (parseInt(this.sharedParams[v.name], 10) || 0) : 0
     },
-    // 第 3 步「自建仓库」下拉的选中值：0 = 不使用（直连官方源）
-    registryPick() {
-      return this.hubMode === 'hub' && this.hubHostId ? this.hubHostId : 0
+    mysqlPicked() {
+      return this.mysqlConns.find(c => c.id === this.mysqlPick) || null
     },
-    // 当前选中 hub 主机的仓库地址（ip:port，与部署中心同一解析口径）；未选返回空串
-    hubAddr() {
-      const r = this.registries.find(x => x.host_id === this.hubHostId)
-      if (!r) return ''
-      const m = String(r.url || '').match(/^https?:\/\/([^/]+)/)
-      return (m ? m[1] : (r.host_ip || '')).replace(/\/+$/, '')
-    },
+    // 选连接时由平台带出的字段：表单上改为只读，不再让使用者手填（清单见统一组件）
+    mysqlDerivedVars() { return window.MySQLConnSelect.derivedVars },
     selectedMode() { return (this.selectedStack?.modes || []).find(m => m.key === this.mode) || null },
     selfCtx() { return this },
     formEntry() { return (window.StackForms && window.StackForms[this.selectedKey]) || null },
@@ -131,10 +129,7 @@
     },
     canRun() {
       if (!this.canStep3) return false
-      return this.visibleSharedVars.every(v => {
-        if (!v.required) return true
-        return !!(this.sharedParams[v.name] || v.default || '').trim()
-      })
+      return !this.visibleSharedVars.some(v => this.needVar(v))
     },
     wizardHint() {
       if (this.step === 2 && !this.canStep3) {
@@ -145,7 +140,7 @@
         return '主机数量或角色规划不满足当前模式'
       }
       if (this.step === 3 && !this.canRun) {
-        const miss = this.visibleSharedVars.find(v => v.required && !(this.sharedParams[v.name] || v.default || '').trim())
+        const miss = this.visibleSharedVars.find(v => this.needVar(v))
         return miss ? '请填写' + miss.label : '参数未填写完整'
       }
       return ''
@@ -190,25 +185,33 @@
       try { const r = await api.get('/stacks/instances', { params: { page: 1, page_size: 50 } }); if (r.code === 0) this.instances = r.data?.list || [] } catch (e) { /* */ }
       finally { this.instancesLoading = false }
     },
-    // —— 镜像源（与部署中心同一候选接口与展示口径）——
-    async loadRegistries() {
-      if (this.registriesLoading) return
-      this.registriesLoading = true
+    // —— 平台 MySQL 连接（Type=mysql）——
+    async loadMySQLConns() {
+      if (this.mysqlConnsLoading || this.mysqlConnsLoaded) return
+      this.mysqlConnsLoading = true
       try {
-        const r = await api.get('/deploy/registries')
-        if (r.code === 0) { this.registries = r.data || []; this.registriesLoaded = true }
-      } catch (e) { /* */ } finally { this.registriesLoading = false }
+        const r = await api.get('/mysql', { params: { page: 1, page_size: 200 } })
+        if (r.code === 0) { this.mysqlConns = r.data?.list || []; this.mysqlConnsLoaded = true }
+      } catch (e) { /* 接口未启用时退回手动填写 */ } finally { this.mysqlConnsLoading = false }
     },
-    // 第 3 步「自建仓库」下拉（唯一镜像源入口）：0=不使用（直连官方源），>0=选中该 Registry 主机
-    onRegistryPick(v) {
-      const id = parseInt(v, 10) || 0
-      if (id > 0) { this.hubMode = 'hub'; this.hubHostId = id; this.loadRegistries() }
-      else { this.hubMode = 'direct'; this.hubHostId = null }
+    // 必填口径：选了平台 MySQL 连接时，地址/端口/管理员凭据由后端按连接展开，
+    // 表单不再伪造这些派生值，校验也不该要求手填。
+    needVar(v) {
+      if (!v.required) return false
+      if (this.mysqlPicked && window.MySQLConnSelect.isDerived(v.name)) return false
+      return !(this.sharedParams[v.name] || v.default || '').trim()
     },
-    hubLabel(r) {
-      const m = String(r.url || '').match(/^https?:\/\/([^/:]+):(\d+)/)
-      return r.host_name + ' · ' + (m ? m[1] + ':' + m[2] : r.host_ip)
+    // 下拉切换：只写连接 ID，地址/端口/账号/密码由后端渲染期按 ID 展开（单一事实来源）；
+    // 切回手动填写时清掉上一次连接留下的派生值，避免表单里残留别人的地址。
+    onMySQLPick(val) {
+      const v = this.mysqlVar
+      if (!v) return
+      const id = parseInt(val, 10) || 0
+      this.sharedParams[v.name] = id > 0 ? String(id) : ''
+      if (!id) this.mysqlDerivedVars.forEach(name => { delete this.sharedParams[name] })
     },
+    // 只读展示：由连接带出的派生字段（db_host / db_port / 账号 / 密码占位），格式化在组件里统一
+    mysqlConnHint(name) { return window.MySQLConnSelect.hintOf(this.mysqlPicked, name) },
     resetWizard() {
       this.step = 1; this.selectedKey = ''; this.mode = ''; this.replicas = '0'; this.masterHostId = 0; this.masters = {}
       this.catFilter = 'all'
@@ -218,7 +221,6 @@
       this.wizardOp = 'create'; this.clusterName = ''; this.targetInstance = null; this.memberHostIds = new Set()
       this.opPlan = null; this.opPlanErr = ''; this.opPlanLoading = false
       this.assetCheck = []; this.assetCheckBusy = false
-      this.hubMode = 'direct'; this.hubHostId = null; this.hubAutoInsecure = false
     },
     selectStack(s) {
       // 跨套件切换必须清空共享参数：下方 onModeChange 会按变量名回填旧值（this.sharedParams[name] || default），
@@ -264,8 +266,8 @@
     goStep(n) {
       this.step = n
       if (n >= 2) {
-        // 自建仓库候选在第 3 步下拉里消费，进入第 2/3 步即预取（免得展开下拉时才转圈）
-        if (this.registryVars.length) this.loadRegistries()
+        // MySQL 连接候选：需要 MySQL 的套件（Nacos / PowerJob）在第 3 步给出下拉
+        if (this.mysqlVar) this.loadMySQLConns()
         Promise.resolve(this.loadHosts()).then(() => {
           if (this.needMaster && !this.masterHostId && this.selectedHosts.length) {
             this.masterHostId = this.selectedHosts[0].id
@@ -341,26 +343,16 @@
       finally { this.deploying = false }
     },
     async submitWizard() {
-      if (this.hubMode === 'hub' && !this.hubHostId) {
-        ElMessage.warning('已选择自建仓库，请挑选一台在线的 Docker Registry 主机'); return null
-      }
       const host_params = {}
       this.selectedHosts.forEach(h => { if (this.hostParams[h.id]) host_params[String(h.id)] = this.hostParams[h.id] })
       const extra = (this.formEntry?.extraParams && this.formEntry.extraParams(this)) || {}
-      // 自建仓库变量（Type=registry，9 个 Docker 套件统一为 image_registry）按当前选中仓库回写值：
-      // 与 hub_host_id 同源——后端 hub 模式写入运行参数与每台主机参数，渲染期统一改写全部镜像
-      const shared = { ...this.sharedParams }
-      this.registryVars.forEach(v => { shared[v.name] = this.hubAddr })
-      const params = { ...shared, ...extra }
-      const hubOn = this.hubMode === 'hub' && !!this.hubHostId
+      const params = { ...this.sharedParams, ...extra }
       const body = {
         stack_key: this.selectedKey, mode: this.mode,
         name: this.clusterName.trim(),
         host_ids: this.selectedHosts.map(h => h.id),
         master_host_id: this.resolveMasterHostId(),
-        params, host_params,
-        hub_host_id: hubOn ? this.hubHostId : 0,
-        hub_auto_insecure: !!(hubOn && this.hubAutoInsecure)
+        params, host_params
       }
       if (this.wizardOp === 'create') return api.post('/stacks/run', body)
       const id = this.targetInstance?.id

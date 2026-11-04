@@ -141,7 +141,13 @@ func (h *orchHandler) executeRun(orchID, runID int64) {
 			for k, v := range hostParams {
 				stepParams[k] = v
 			}
-			rendered, rerr := deploy.RenderScript(tpl.Script, tpl.Variables, stepParams)
+			renderParams, perr := shared.ApplyMySQLConn(stepParams, h.mysqlRepo, h.cryptoS)
+			if perr != nil {
+				lastErr = perr.Error()
+				appendLog(cell.HostID, cell.Seq, cell.HostIP, "参数不可用："+perr.Error())
+				break
+			}
+			rendered, rerr := deploy.RenderScript(tpl.Script, tpl.Variables, renderParams)
 			if rerr != nil {
 				lastErr = rerr.Error()
 				break // 渲染错误重试无意义

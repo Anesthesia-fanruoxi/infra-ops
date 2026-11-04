@@ -3,7 +3,6 @@ package deploy
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"infra-ops/common/sshx"
 	"infra-ops/model"
 	"infra-ops/store/repo"
+	"infra-ops/store/setting"
 )
 
 const (
@@ -29,19 +29,23 @@ const (
 
 // deployHandler 部署执行与任务查询。
 type deployHandler struct {
-	tplRepo  *repo.DeployRepo
-	hostRepo *repo.HostRepo
-	credRepo *repo.CredentialRepo
-	cryptoS  *icrypto.Service
-	sshC     *sshx.Client
-	bus      *eventbus.Bus
-	conc     int // 执行并发数；<=0 表示按主机数自适应
+	tplRepo   *repo.DeployRepo
+	hostRepo  *repo.HostRepo
+	credRepo  *repo.CredentialRepo
+	mysqlRepo *repo.MySQLRepo     // 渲染前展开「选择的平台 MySQL 连接」用（地址 / 管理员凭据）
+	settings  *setting.SettingsRepo // 平台设置：MySQL 客户端镜像等
+	cryptoS   *icrypto.Service
+	sshC      *sshx.Client
+	bus       *eventbus.Bus
+	conc      int // 执行并发数；<=0 表示按主机数自适应
 }
 
 func NewDeployHandler(tplRepo *repo.DeployRepo, hostRepo *repo.HostRepo,
-	credRepo *repo.CredentialRepo, cryptoS *icrypto.Service, sshC *sshx.Client,
+	credRepo *repo.CredentialRepo, mysqlRepo *repo.MySQLRepo,
+	settingsRepo *setting.SettingsRepo, cryptoS *icrypto.Service, sshC *sshx.Client,
 	bus *eventbus.Bus, concurrency int) *deployHandler {
 	return &deployHandler{tplRepo: tplRepo, hostRepo: hostRepo, credRepo: credRepo,
+		mysqlRepo: mysqlRepo, settings: settingsRepo,
 		cryptoS: cryptoS, sshC: sshC, bus: bus, conc: concurrency}
 }
 
@@ -52,9 +56,6 @@ type runReq struct {
 	HostParams  map[int64]map[string]string `json:"host_params"`  // 主机级变量覆盖 host_id -> {k:v}
 	Configs     map[string]string           `json:"configs"`      // 任务级自定义配置 config_key -> 内容（非空则覆盖默认配置文件）
 	HostConfigs map[int64]map[string]string `json:"host_configs"` // 主机级自定义配置覆盖 host_id -> {key: content}
-	HubHostID   int64                       `json:"hub_host_id"`  // 镜像源 hub 主机（须已登记 Docker Registry）；0=直连拉取
-	// 目标机未信任 hub 地址时是否自动写 daemon.json 并重启 Docker（会短暂中断该机容器）
-	HubAutoInsecure bool `json:"hub_auto_insecure"`
 }
 
 // deployProgress SSE 推送的进度事件。
@@ -92,8 +93,7 @@ func (h *deployHandler) Run(c *gin.Context) {
 		resp.Fail(c, resp.CodeNotFound, "模板不存在")
 		return
 	}
-	taskID, err := h.createAndRun(tpl, req.HostIDs, req.Params, req.HostParams, req.Configs, req.HostConfigs,
-		req.HubHostID, req.HubAutoInsecure)
+	taskID, err := h.createAndRun(tpl, req.HostIDs, req.Params, req.HostParams, req.Configs, req.HostConfigs)
 	if err != nil {
 		resp.Fail(c, resp.CodeBadRequest, err.Error())
 		return
@@ -105,26 +105,11 @@ func (h *deployHandler) Run(c *gin.Context) {
 // 主机列表允许为空：任务照常创建并落执行记录（total=0）。
 // hostParams 为逐主机变量覆盖（host_id -> {k:v}），为空则所有主机共用 params。
 // configs/hostConfigs 为任务级/主机级自定义配置覆盖（config_key -> 内容），非空内容会在渲染期覆盖默认配置文件。
-// hubHostID>0 时启用「hub 镜像主机」：各主机 image 变量改写为 hub 仓库地址，原始镜像清单随任务参数持久化供预热。
+// 镜像由目标机自行拉取：平台不做镜像中转/预热，拉不到就是目标机的网络或登录态问题（由使用者自行配置）。
 func (h *deployHandler) createAndRun(tpl *model.DeployTemplate, hostIDs []int64,
 	params map[string]string, hostParams map[int64]map[string]string,
-	taskConfigs map[string]string, hostConfigs map[int64]map[string]string,
-	hubHostID int64, hubAutoInsecure bool) (int64, error) {
+	taskConfigs map[string]string, hostConfigs map[int64]map[string]string) (int64, error) {
 	ids := DedupInt64(hostIDs)
-
-	// hub 镜像源解析：地址 + image 变量改写准备（v1 仅覆盖模板声明的 image 变量）
-	var hub *hubRegistry
-	if hubHostID > 0 {
-		if !templateHasVar(tpl, "image") {
-			return 0, errors.New("该模板没有 image 变量，不支持指定 hub 镜像主机")
-		}
-		hr, err := h.resolveHubRegistry(hubHostID)
-		if err != nil {
-			return 0, err
-		}
-		hub = hr
-	}
-	originalImages := map[string]bool{} // 任务内去重后的原始镜像清单（预热用）
 
 	var hosts []model.DeployTaskHost
 	for _, id := range ids {
@@ -137,6 +122,13 @@ func (h *deployHandler) createAndRun(tpl *model.DeployTemplate, hostIDs []int64,
 		if err != nil {
 			return 0, err
 		}
+		// 平台设置：MySQL 客户端镜像（脚本用它临时拉起容器执行建库/导表/建账号）。
+		// 优先级：主机覆盖 > 任务参数 > 平台设置 > 模板默认——只在用户没显式指定时覆盖默认值。
+		if !hasParam(params, "client_image") && !hasParam(hostParams[id], "client_image") {
+			if v := h.mysqlClientImage(); v != "" {
+				merged["client_image"] = v
+			}
+		}
 		// 合并自定义配置（任务级 < 主机覆盖），以保留键 __cfg.<key> 并入 ParamsJSON 持久化
 		cfgMerged, err := mergeConfigs(tpl.Configs, taskConfigs, hostConfigs[id])
 		if err != nil {
@@ -145,16 +137,12 @@ func (h *deployHandler) createAndRun(tpl *model.DeployTemplate, hostIDs []int64,
 		for k, v := range cfgMerged {
 			merged["__cfg."+k] = v
 		}
-		if hub != nil {
-			orig := merged["image"]
-			addr := hub.remote
-			if hh.ID == hubHostID {
-				addr = hub.local // hub 自身同时是目标机：走 127.0.0.1（docker 对 localhost 免 insecure 配置）
-			}
-			merged["image"] = addr + "/" + trimRegistryDomain(orig)
-			originalImages[orig] = true
+		// 平台 MySQL 连接先展开再校验：否则「只选了连接、没填地址」会被误判成缺参
+		checkParams, perr := shared.ApplyMySQLConn(merged, h.mysqlRepo, h.cryptoS)
+		if perr != nil {
+			return 0, fmt.Errorf("主机 %s 参数不可用: %w", hh.Name, perr)
 		}
-		if _, err := RenderScript(tpl.Script, tpl.Variables, merged); err != nil {
+		if _, err := RenderScript(tpl.Script, tpl.Variables, checkParams); err != nil {
 			return 0, fmt.Errorf("主机 %s 变量校验失败: %w", hh.Name, err)
 		}
 		pb, _ := json.Marshal(merged)
@@ -164,24 +152,10 @@ func (h *deployHandler) createAndRun(tpl *model.DeployTemplate, hostIDs []int64,
 		})
 	}
 
-	taskParams := params
-	if hub != nil {
-		tp := make(map[string]string, len(params)+3)
-		for k, v := range params {
-			tp[k] = v
-		}
-		tp["__hub_images"] = strings.Join(mapKeysSorted(originalImages), ",")
-		tp["__hub_addr"] = hub.remote
-		if hubAutoInsecure {
-			tp["__hub_auto_insecure"] = "1"
-		}
-		taskParams = tp
-	}
-	taskParamsJSON, _ := json.Marshal(taskParams)
+	taskParamsJSON, _ := json.Marshal(params)
 	task := &model.DeployTask{
 		TemplateID: tpl.ID, TemplateName: tpl.Name, Total: len(hosts),
 		TriggerType: "manual", ParamsJSON: string(taskParamsJSON),
-		HubHostID: hubHostID,
 	}
 	taskID, err := h.tplRepo.CreateTask(task, hosts)
 	if err != nil {
@@ -190,6 +164,20 @@ func (h *deployHandler) createAndRun(tpl *model.DeployTemplate, hostIDs []int64,
 
 	go h.execute(taskID)
 	return taskID, nil
+}
+
+// hasParam 参数表里是否有非空值：用于区分「用户显式指定」与「用模板默认」。
+func hasParam(m map[string]string, key string) bool {
+	return strings.TrimSpace(m[key]) != ""
+}
+
+// mysqlClientImage 平台设置里的 MySQL 客户端镜像；未配置返回空串（保持模板默认）。
+func (h *deployHandler) mysqlClientImage() string {
+	if h.settings == nil {
+		return ""
+	}
+	v, _ := h.settings.Get(setting.SettingMySQLClientImage)
+	return strings.TrimSpace(v)
 }
 
 // Tasks GET /api/deploy/tasks
@@ -223,7 +211,6 @@ func (h *deployHandler) TaskDetail(c *gin.Context) {
 		"id": task.ID, "template_id": task.TemplateID, "template_name": task.TemplateName,
 		"status": task.Status, "total": task.Total, "success_cnt": task.SuccessCnt,
 		"fail_cnt": task.FailCnt, "created_at": task.CreatedAt, "finished_at": task.FinishedAt,
-		"hub_host_id": task.HubHostID,
-		"hosts":       hosts,
+		"hosts": hosts,
 	})
 }

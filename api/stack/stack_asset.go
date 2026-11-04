@@ -18,6 +18,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"infra-ops/api/deploy"
 	"infra-ops/common/resp"
 	"infra-ops/model"
 	"infra-ops/store"
@@ -51,17 +52,27 @@ func assetFilePath(a *model.StackAsset) string {
 	return filepath.Join(assetDir(a.AssetKey, a.Version), a.FileName)
 }
 
-// resolveNeeds 取套件声明的资产需求（未实现 AssetProvisioner 返回空）。
-func resolveNeeds(stackKey, mode string, params map[string]string) []model.StackAssetNeed {
+// resolveNeeds 取资产需求：template_id>0 时按部署模板声明，否则按套件声明（未实现 AssetProvisioner 返回空）。
+func resolveNeeds(templateID int64, stackKey, mode string, params map[string]string) ([]model.StackAssetNeed, error) {
+	if templateID > 0 {
+		tpl, err := repo.NewDeployRepo().GetTemplate(templateID)
+		if err != nil {
+			return nil, err
+		}
+		if tpl == nil {
+			return nil, fmt.Errorf("部署模板不存在")
+		}
+		return deploy.TemplateAssetNeeds(tpl), nil
+	}
 	d := store.FindBuiltinStack(stackKey)
 	if d == nil {
-		return nil
+		return nil, nil
 	}
 	ap, ok := d.(stackkit.AssetProvisioner)
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	return ap.RequiredAssets(mode, params)
+	return ap.RequiredAssets(mode, params), nil
 }
 
 // List GET /api/stacks/assets：已登记资产清单。
@@ -82,9 +93,10 @@ func (h *assetHandler) List(c *gin.Context) {
 // 用户直接把离线包装进 data/assets/<key>/<version>/ 也应被认，反之登记在册但文件被删即未就绪。
 func (h *assetHandler) Check(c *gin.Context) {
 	var req struct {
-		StackKey string            `json:"stack_key"`
-		Mode     string            `json:"mode"`
-		Params   map[string]string `json:"params"`
+		StackKey   string            `json:"stack_key"`
+		Mode       string            `json:"mode"`
+		Params     map[string]string `json:"params"`
+		TemplateID int64             `json:"template_id"` // >0：按部署模板声明的资产检查（基础模板用）
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		resp.Fail(c, resp.CodeBadRequest, "参数错误: "+err.Error())
@@ -94,7 +106,11 @@ func (h *assetHandler) Check(c *gin.Context) {
 	if stackKey == "" {
 		stackKey = "bigdata"
 	}
-	needs := resolveNeeds(stackKey, req.Mode, req.Params)
+	needs, err := resolveNeeds(req.TemplateID, stackKey, req.Mode, req.Params)
+	if err != nil {
+		resp.Fail(c, resp.CodeInternal, err.Error())
+		return
+	}
 	items := make([]model.StackAssetStatus, 0, len(needs))
 	for _, need := range needs {
 		st := model.StackAssetStatus{StackAssetNeed: need}
@@ -206,13 +222,14 @@ func (h *assetHandler) Upload(c *gin.Context) {
 // 请求携带的额外地址一律拒绝——服务端不成为任意 URL 的下载代理。
 func (h *assetHandler) Fetch(c *gin.Context) {
 	var req struct {
-		StackKey string            `json:"stack_key"`
-		Mode     string            `json:"mode"`
-		Params   map[string]string `json:"params"`
-		AssetKey string            `json:"asset_key"`
-		Version  string            `json:"version"`
-		FileName string            `json:"file_name"`
-		URLs     []string          `json:"urls"`
+		StackKey   string            `json:"stack_key"`
+		Mode       string            `json:"mode"`
+		Params     map[string]string `json:"params"`
+		TemplateID int64             `json:"template_id"` // >0：部署模板声明的资产（基础模板用）
+		AssetKey   string            `json:"asset_key"`
+		Version    string            `json:"version"`
+		FileName   string            `json:"file_name"`
+		URLs       []string          `json:"urls"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		resp.Fail(c, resp.CodeBadRequest, "参数错误: "+err.Error())
@@ -230,8 +247,13 @@ func (h *assetHandler) Fetch(c *gin.Context) {
 		resp.Fail(c, resp.CodeBadRequest, err.Error())
 		return
 	}
+	needs, nerr := resolveNeeds(req.TemplateID, stackKey, req.Mode, req.Params)
+	if nerr != nil {
+		resp.Fail(c, resp.CodeInternal, nerr.Error())
+		return
+	}
 	var need *model.StackAssetNeed
-	for _, n := range resolveNeeds(stackKey, req.Mode, req.Params) {
+	for _, n := range needs {
 		if n.Key == req.AssetKey && n.Version == req.Version {
 			need = &n
 			break

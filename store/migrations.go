@@ -51,6 +51,13 @@ var migrations = []migration{
 	{41, migrateV41},
 	{42, migrateV42},
 	{43, migrateV43},
+	{44, migrateV44},
+	{45, migrateV45},
+	{46, migrateV46},
+	{47, migrateV47},
+	{48, migrateV48},
+	{49, migrateV49},
+	{50, migrateV50},
 }
 
 // migrateV33 工具-MySQL：使用记录（两张互不相关的表）。
@@ -1334,4 +1341,134 @@ func migrateV43(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// migrateV44 容器扫描支持「源码依赖」形态：扫描对象从「镜像」扩展到「服务代码目录」。
+//
+// 现状（V45 之后）：源码扫描入口已下线，产品只有「只扫镜像语言包」这一条路径。
+// 本迁移加的 scan_type / source_path / project / pkg_count 四列保留在表里不改：
+// 迁移已经下发到既有库，删列风险大于收益；代码不再读写它们，历史行为 scan_type='image'。
+//
+// 为什么当时要加：镜像里的 OS 包漏洞（glibc / openssl / bash）只有在服务真的对外暴露
+// 对应协议时才构成风险，绝大多数情况下服务只监听自己的端口，真正能被利用的是
+// 它自己依赖的第三方库。所以扫描口径从「镜像整体」收窄到「语言包」。
+//
+// scan_type 区分两种产物：
+//   - image  ：Registry 镜像，trivy image --pkg-types library，OS 包不再入库
+//   - source ：本地源码目录，trivy fs，天然只有语言包
+//
+// 镜像字段在 source 形态下为空，source_path/project 在 image 形态下为空；
+// ecosystems / pkg_count 是摘要字段，列表页不翻明细就能看出「这个服务用了哪些生态」。
+func migrateV44(db *sql.DB) error {
+	cols := []struct{ name, ddl string }{
+		{"scan_type", "TEXT NOT NULL DEFAULT 'image'"},
+		{"source_path", "TEXT NOT NULL DEFAULT ''"},
+		{"project", "TEXT NOT NULL DEFAULT ''"},
+		{"ecosystems", "TEXT NOT NULL DEFAULT ''"},
+		{"pkg_count", "INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, c := range cols {
+		if err := addColumnIfMissing(db, "container_scans", c.name, c.ddl); err != nil {
+			return err
+		}
+	}
+	vcols := []struct{ name, ddl string }{
+		{"ecosystem", "TEXT NOT NULL DEFAULT ''"},
+		{"relationship", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, c := range vcols {
+		if err := addColumnIfMissing(db, "container_scan_vulns", c.name, c.ddl); err != nil {
+			return err
+		}
+	}
+	// 源码扫描按目录做保留策略（同一个项目会反复扫），需要能快速定位最近一次
+	if _, err := db.Exec(
+		`CREATE INDEX IF NOT EXISTS idx_container_scans_source ON container_scans(scan_type, source_path, id)`); err != nil {
+		return err
+	}
+	return nil
+}
+
+// migrateV45 扫描记录挂 AI 分析结论：翻译 + 逐条修复建议，Markdown 原文存库。
+//
+// 为什么要落库而不是只放前端内存：结论跟着这份扫描走（同一 digest 的结论不会变），
+// 重启应用、换台机器、隔天再看都还在；导出 Markdown 也需要一个稳定的来源。
+// ai_at 记录生成时间 —— 漏洞库会更新，旧结论要能看出「是按哪天的库生成的」。
+func migrateV45(db *sql.DB) error {
+	cols := []struct{ name, ddl string }{
+		{"ai_report", "TEXT NOT NULL DEFAULT ''"},
+		{"ai_at", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, c := range cols {
+		if err := addColumnIfMissing(db, "container_scans", c.name, c.ddl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateV46 漏洞明细补 description 列：AI 要逐条解释「是什么漏洞 / 有什么危害」，
+// 只靠英文标题（几十字）写不出成因，模型就只能靠猜 —— 而猜测在安全报告里是最危险的东西。
+//
+// trivy 的 Description 是上游公告原文（几百字），落库后喂给模型做翻译与归纳，
+// 结论里的因果链才有出处。只存前 400 字符：够写清成因，又不至于把上下文吃光。
+func migrateV46(db *sql.DB) error {
+	return addColumnIfMissing(db, "container_scan_vulns", "description", "TEXT NOT NULL DEFAULT ''")
+}
+
+// migrateV47 部署模板可声明离线资产（assets）：与套件共用 data/assets 目录与 stack_assets 台账。
+// 典型场景是 RabbitMQ 延迟队列插件 —— 优先把平台本地已有的 .ez 推到目标机，
+// 而不是让每台服务器各自去 GitHub 下载（内网/弱网环境基本拉不动）。
+func migrateV47(db *sql.DB) error {
+	return addColumnIfMissing(db, "deploy_templates", "assets", "TEXT NOT NULL DEFAULT '[]'")
+}
+
+// migrateV48 工具-Nacos：连接配置表（接入地址 / 账号 / 密码密文 / 默认命名空间）。
+// 密码只在登录换 accessToken 时解密使用，与 MySQL/Redis 工具同一套加密托管口径。
+func migrateV48(db *sql.DB) error {
+	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS nacos_conns (
+			id               INTEGER PRIMARY KEY AUTOINCREMENT,
+			name             TEXT NOT NULL UNIQUE,
+			address          TEXT NOT NULL,
+			username         TEXT NOT NULL DEFAULT '',
+			encrypted_secret BLOB,
+			namespace        TEXT NOT NULL DEFAULT '',
+			remark           TEXT NOT NULL DEFAULT '',
+			created_at       TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+			updated_at       TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+		)`)
+	return err
+}
+
+// migrateV49 工具-Nacos：合并命名空间（只存在于工具里的虚拟命名空间）。
+//
+// 背景：蓝绿发布要求服务发现按命名空间隔离，配置却要在两（多）个命名空间里保持一致；
+// Nacos 不支持跨命名空间引用配置，只能物理存两份。这张表把"哪几份配成一体、里面收了哪些配置"
+// 记下来，界面上就是一个命名空间：改一次写所有成员，隐藏/排序只动这里的 items，不碰 Nacos。
+// items 存 JSON：[{data_id,group_name,type,visible,sort}]，条目数在几百量级，不值得再拆一张表。
+func migrateV49(db *sql.DB) error {
+	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS nacos_merged_ns (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			conn_id    INTEGER NOT NULL,
+			name       TEXT NOT NULL,
+			namespaces TEXT NOT NULL DEFAULT '[]',
+			items      TEXT NOT NULL DEFAULT '[]',
+			remark     TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+			updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+		)`)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_nacos_merged_ns_name ON nacos_merged_ns(conn_id, name)`)
+	return err
+}
+
+// migrateV50 部署模板增加执行目标 target：host=Docker/二进制（默认，兼容存量） | k8s=K8s 集群。
+//
+// 只加标识不加新表：K8s 模板与主机模板共用同一套 variables / configs / requires / assets
+// 与「渲染 → 落盘 → 执行」链路，差别只在脚本内容是 `cat > manifest.yaml && kubectl apply`。
+// 前端据此在向导里切换第二步的语义（选主机 vs 选控制面节点）。
+func migrateV50(db *sql.DB) error {
+	return addColumnIfMissing(db, "deploy_templates", "target", "TEXT NOT NULL DEFAULT 'host'")
 }

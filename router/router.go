@@ -29,6 +29,7 @@ import (
 	linuxpatchapi "infra-ops/api/tool/linuxpatch"
 	metricsapi "infra-ops/api/tool/metrics"
 	mysqlapi "infra-ops/api/tool/mysql"
+	nacosapi "infra-ops/api/tool/nacos"
 	redisapi "infra-ops/api/tool/redis"
 	regapi "infra-ops/api/tool/registry"
 	sftpapi "infra-ops/api/tool/sftp"
@@ -121,6 +122,8 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 		hosts.GET("", hostHandler.List)
 		hosts.POST("", hostHandler.Create)
 		hosts.POST("/batch", hostHandler.BatchCreate)
+		// 标签枚举（下拉多选用）。必须注册在 /:id 之前，避免被参数路由截走
+		hosts.GET("/tags", hostHandler.Tags)
 		hosts.GET("/:id", hostHandler.Get)
 		hosts.PUT("/:id", hostHandler.Update)
 		hosts.DELETE("/:id", hostHandler.Delete)
@@ -134,6 +137,7 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 	protected.GET("/services", overview.NewServiceHandler(hostHandler.TplRepo()).List)
 
 	// 部署中心
+	mysqlRepo := repo.NewMySQLRepo() // 部署/套件渲染期展开「平台 MySQL 连接」也要用，提前建
 	deployRepo := repo.NewDeployRepo()
 	deployTplHandler := deploy.NewDeployTemplateHandler(deployRepo)
 	tpl := protected.Group("/deploy/templates")
@@ -143,10 +147,11 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 		tpl.PUT("/:id", deployTplHandler.Update)
 		tpl.DELETE("/:id", deployTplHandler.Delete)
 	}
-	deployTaskHandler := deploy.NewDeployHandler(deployRepo, hostRepo, credRepo,
-		deps.CryptoService, deps.SSHClient, deps.Bus, deps.DeployConcurrency)
+	// 镜像仓库连接：部署 hub 镜像源与「镜像仓库」工具页共用同一个仓储
+	regRepo := repo.NewRegistryRepo()
+	deployTaskHandler := deploy.NewDeployHandler(deployRepo, hostRepo, credRepo, mysqlRepo,
+		deps.Settings, deps.CryptoService, deps.SSHClient, deps.Bus, deps.DeployConcurrency)
 	protected.POST("/deploy/run", deployTaskHandler.Run)
-	protected.GET("/deploy/registries", deployTaskHandler.Registries)
 	protected.GET("/deploy/tasks", deployTaskHandler.Tasks)
 	protected.GET("/deploy/tasks/:id", deployTaskHandler.TaskDetail)
 
@@ -154,7 +159,7 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 	orchRepo := repo.NewOrchestrationRepo()
 	orchLogRepo := repo.NewOrchestrationLogRepo()
 	orchHandler := orchestration.NewOrchHandler(orchRepo, deployRepo, hostRepo, credRepo,
-		deps.CryptoService, deps.SSHClient, deps.Bus, orchLogRepo)
+		mysqlRepo, deps.CryptoService, deps.SSHClient, deps.Bus, orchLogRepo)
 	orch := protected.Group("/orchestrations")
 	{
 		orch.GET("", orchHandler.List)
@@ -168,7 +173,7 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 
 	// 套件部署
 	stackHandler := stack.NewStackHandler(repo.NewStackRepo(), deployRepo, hostRepo, credRepo,
-		deps.CryptoService, deps.SSHClient, deps.Bus, deps.DeployConcurrency)
+		mysqlRepo, deps.CryptoService, deps.SSHClient, deps.Bus, deps.DeployConcurrency)
 	stacks := protected.Group("/stacks")
 	{
 		stacks.GET("", stackHandler.List)
@@ -194,7 +199,9 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 		stacks.POST("/instances/:id/replan", stackHandler.ReplanPlan)
 	}
 
-	// 部署资产：套件离线物料（上传 / 服务端代下 / 就绪检查），部署时经 SFTP 分发
+	// 部署资产：套件离线物料（上传 / 服务端代下 / 就绪检查），部署时经 SFTP 分发。
+	// 部署模板（基础模板）复用同一份资产库与台账，故额外给 /deploy/assets 一组别名，
+	// 让「部署模板向导」不必调用 /stacks 路径；上传接口两边通用。
 	assetHandler := stack.NewAssetHandler()
 	assets := protected.Group("/stacks/assets")
 	{
@@ -204,9 +211,13 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 		assets.POST("/fetch", assetHandler.Fetch)
 		assets.DELETE("/:id", assetHandler.Delete)
 	}
+	deployAssets := protected.Group("/deploy/assets")
+	{
+		deployAssets.POST("/check", assetHandler.Check)
+		deployAssets.POST("/fetch", assetHandler.Fetch)
+	}
 
 	// 工具-镜像仓库（Docker Registry）
-	regRepo := repo.NewRegistryRepo()
 	regHandler := regapi.NewHandler(regRepo, deps.CryptoService)
 	reg := protected.Group("/registry")
 	{
@@ -221,7 +232,9 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 		reg.DELETE("/:id/repo", regHandler.DeleteRepo)
 	}
 
-	// 工具-容器镜像漏洞扫描：扫 Registry 里的镜像 tag（不是运行中的容器）。
+	// 工具-服务漏洞：扫 Registry 里的镜像 tag（不是运行中的容器），只收语言包依赖。
+	// OS 包漏洞（glibc / openssl / bash）不出结论：服务对外只暴露自己的端口，这类漏洞
+	// 没有对应攻击面，混进结果只会把「真正该升级的那个库」埋掉。
 	// P1 引擎是外挂 trivy，结果按 OSV 口径落库（vuln_id / fixed），便于后续换自研匹配。
 	// 任务范式与 linuxpatch 一致：后台跑 + 前端轮询（扫描是长任务，不需要 SSE）
 	csHandler := containerscanapi.NewHandler(containerscanapi.Deps{
@@ -236,6 +249,13 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 		cs.GET("/progress", csHandler.Progress)
 		cs.GET("/scans", csHandler.Scans)
 		cs.GET("/scan/:id", csHandler.ScanDetail)
+		// AI 解读（翻译 + 逐条修复建议，SSE 流式）与 Markdown 导出
+		cs.POST("/scan/:id/ai", csHandler.StartAI)
+		// 同一路径的 GET 查「是否还在生成」：关掉弹框再回来时靠它决定要不要等
+		cs.GET("/scan/:id/ai", csHandler.AIStatus)
+		// 手动停止：真打断模型请求，半截报告不落库
+		cs.POST("/scan/:id/ai/stop", csHandler.StopAI)
+		cs.GET("/scan/:id/export", csHandler.ExportMarkdown)
 		cs.DELETE("/scan/:id", csHandler.DeleteScan)
 		cs.GET("/engine", csHandler.Engine)
 		cs.PUT("/engine", csHandler.SetEngine)
@@ -370,7 +390,6 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 	}
 
 	// 工具-MySQL 连接、库表浏览与 SQL 执行
-	mysqlRepo := repo.NewMySQLRepo()
 	mysqlHandler := mysqlapi.NewHandler(mysqlapi.Deps{
 		Repo:      mysqlRepo,
 		AIRepo:    repo.NewMySQLAIRepo(),
@@ -414,6 +433,31 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 		my.POST("/:id/export", mysqlHandler.Export)
 		my.POST("/:id/import", mysqlHandler.Import)
 		my.GET("/:id/transfer/progress", mysqlHandler.TransferProgress)
+	}
+
+	// 工具-Nacos：连接、命名空间、配置查看 / 发布 / 删除（写操作由审计中间件留痕）
+	nacosHandler := nacosapi.NewHandler(repo.NewNacosRepo(), deps.CryptoService)
+	nc := protected.Group("/nacos")
+	{
+		nc.GET("", nacosHandler.List)
+		nc.POST("", nacosHandler.Create)
+		nc.PUT("/:id", nacosHandler.Update)
+		nc.DELETE("/:id", nacosHandler.Delete)
+		nc.GET("/:id/ping", nacosHandler.Ping)
+		nc.GET("/:id/namespaces", nacosHandler.Namespaces)
+		nc.GET("/:id/configs", nacosHandler.Configs)
+		nc.GET("/:id/config", nacosHandler.ConfigDetail)
+		nc.POST("/:id/config", nacosHandler.PublishConfig)
+		// 合并命名空间：工具侧的虚拟命名空间（Nacos 里不存在），成员是若干真实命名空间
+		nc.GET("/:id/merged-ns", nacosHandler.MergedNSList)
+		nc.POST("/:id/merged-ns", nacosHandler.MergedNSCreate)
+		nc.PUT("/:id/merged-ns/:mid", nacosHandler.MergedNSUpdate)
+		nc.DELETE("/:id/merged-ns/:mid", nacosHandler.MergedNSRemove)
+		nc.GET("/:id/merged-ns/:mid/candidates", nacosHandler.MergedNSCandidates)
+		nc.POST("/:id/merged-ns/:mid/items", nacosHandler.MergedNSImport)
+		nc.GET("/:id/merged-ns/:mid/configs", nacosHandler.MergedNSConfigs)
+		nc.GET("/:id/merged-ns/:mid/config", nacosHandler.MergedNSDetail)
+		nc.POST("/:id/merged-ns/:mid/config", nacosHandler.MergedNSPublish)
 	}
 
 	// 统一 AI 调用记录：各工具写进一张 ai_logs（menu 存页面 id），查询 / 清空按 menu + conn_id 过滤
@@ -479,6 +523,8 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 		hs.GET("/progress", hostsecHandler.ScanProgress)
 		hs.GET("/report", hostsecHandler.ScanReport)
 		hs.GET("/reports", hostsecHandler.ReportList)
+		// 列表页进入时一次拉回所有主机的最近采集摘要（避免逐台往返）
+		hs.GET("/latest", hostsecHandler.Latest)
 		hs.GET("/report/detail", hostsecHandler.ReportDetail)
 		hs.POST("/ai", hostsecHandler.StartAI)
 		// 多主机融合分析：把同一批主机的报告合成一份集群视角报告（SSE）
@@ -515,6 +561,10 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 		st.POST("/ai/test", settingsHandler.TestAI)
 		st.POST("/ai/models", settingsHandler.ListAIModels)
 		st.GET("/system", settingsHandler.GetSystem)
+		st.GET("/deploy", settingsHandler.GetDeploy)
+		st.PUT("/deploy", settingsHandler.PutDeploy)
+		st.GET("/automation", settingsHandler.GetAutomation)
+		st.PUT("/automation", settingsHandler.PutAutomation)
 		// 备份恢复：导出（加密落盘）/ 恢复前预览 / 恢复（暂存，重启换入）
 		st.POST("/backup/export", settingsHandler.BackupExport)
 		st.POST("/backup/preview", settingsHandler.BackupPreview)

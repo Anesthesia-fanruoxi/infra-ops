@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"infra-ops/api/deploy"
 	"infra-ops/model"
 	"infra-ops/store"
 	"infra-ops/store/stackkit"
@@ -74,7 +73,7 @@ func (h *stackHandler) runScaleInDrain(runID int64, run *model.StackRun, removed
 		params[k] = v
 	}
 	varsJSON := stackVarsJSON(d.Blueprint(), run.Mode)
-	rendered, rerr := deploy.RenderScript(script, varsJSON, privatizeImages(params))
+	rendered, rerr := h.renderStackScript(script, varsJSON, params)
 	if rerr != nil {
 		h.appendLog(runID, "node", leader.HostID, leader.HostIP, "缩容下线脚本渲染失败: "+rerr.Error())
 		return false

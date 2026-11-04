@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>measure · 主机管理标签多选</title>
+  <link rel="stylesheet" href="../template/static/vendor/element-plus.css">
+  <link rel="stylesheet" href="../template/static/style.css">
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { background: #F4F6FA; }
+    #app { height: 100%; display: flex; flex-direction: column; }
+    #app > .content { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 16px 20px; box-sizing: border-box; }
+    #app > .content > .page-fade { flex: 1; min-height: 0; }
+    #out {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 999999;
+      margin: 0; padding: 8px 12px; background: #111827; color: #A7F3D0;
+      font: 12.5px/1.5 Consolas, Menlo, monospace; white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <pre id="out">pending</pre>
+
+  <script src="../template/static/vendor/vue.global.prod.js"></script>
+  <script src="../template/static/vendor/element-plus.min.js"></script>
+  <script src="../template/static/vendor/element-plus-icons-vue.min.js"></script>
+  <script src="../template/static/vendor/element-plus-zh-cn.min.js"></script>
+  <script src="../template/static/pages/hosts.js"></script>
+
+  <script>
+window.onerror = function (msg, src, line, col) {
+  const o = document.getElementById('out')
+  if (o) o.textContent = 'JS ERROR: ' + msg + ' @' + line + ':' + col
+  return false
+}
+
+// 三台主机：两台多标签、一台老数据（只有 tag 没有 tags）
+const HOSTS = [
+  { id: 1, name: 'web-01', ip: '10.0.0.1', port: 22, tag: 'web', tags: '["web","prod"]', status: 'online', info_json: '{}', credential_id: 1 },
+  { id: 2, name: 'db-01', ip: '10.0.0.2', port: 22, tag: 'db', tags: '["db","prod"]', status: 'online', info_json: '{}', credential_id: 1 },
+  { id: 3, name: 'old-01', ip: '10.0.0.3', port: 22, tag: 'web', tags: '[]', status: 'offline', info_json: '{}', credential_id: 1 }
+]
+const TAGS = [
+  { name: 'web', count: 2 }, { name: 'prod', count: 2 }, { name: 'db', count: 1 }
+]
+
+// 主机列表走 SSE（/api/sse/hosts），不是普通 GET —— 必须 mock EventSource
+const CALLS = []
+window.EventSource = function (url) {
+  CALLS.push(decodeURIComponent(url))
+  const handlers = {}
+  this.addEventListener = function (name, fn) { handlers[name] = fn }
+  this.close = function () {}
+  setTimeout(function () {
+    if (handlers['hosts']) {
+      handlers['hosts']({ data: JSON.stringify({ list: HOSTS, total: HOSTS.length }) })
+    }
+  }, 60)
+}
+
+window.api = {
+  get(url) {
+    if (url === '/hosts/tags') return Promise.resolve({ code: 0, data: { list: TAGS } })
+    return Promise.resolve({ code: 0, data: {} })
+  },
+  post() { return Promise.resolve({ code: 0, data: {} }) },
+  put() { return Promise.resolve({ code: 0, data: {} }) }
+}
+
+const app = Vue.createApp({
+  template: '<div class="content"><div class="page-fade"><hosts-page ref="page" /></div></div>',
+  components: { 'hosts-page': window.HostsPage },
+  mounted() { setTimeout(() => { window.__page = this.$refs.page }, 400) }
+})
+app.use(ElementPlus)
+app.mount('#app')
+
+setTimeout(() => {
+  const p = window.__page
+  const fails = []
+  if (!p) { fails.push('页面没挂载') }
+  else {
+    // 1) 标签枚举已加载，筛选是多选下拉
+    if (!p.tagOptions.length) fails.push('tagOptions 空（/hosts/tags 没加载）')
+    if (!document.querySelector('.hosts-tag-filter')) fails.push('筛选下拉没渲染')
+
+    // 2) 多标签解析：新数据用 tags，老数据回落 tag
+    const a = p.hostTags(HOSTS[0])
+    const b = p.hostTags(HOSTS[2])
+    if (a.length !== 2 || a[0] !== 'web' || a[1] !== 'prod') fails.push('多标签解析错：' + JSON.stringify(a))
+    if (b.length !== 1 || b[0] !== 'web') fails.push('老数据回落错：' + JSON.stringify(b))
+
+    // 3) 表格首行应渲染 2 个徽标
+    const firstRowBadges = document.querySelectorAll('.hosts-table tbody tr:first-child .tag-badge')
+    if (firstRowBadges.length !== 2) fails.push('首行徽标数 ' + firstRowBadges.length + '（期望 2）')
+
+    // 4) 编辑表单：标签是多选且已回填
+    p.openForm(HOSTS[0])
+    setTimeout(() => {
+      if (!Array.isArray(p.form.tags) || p.form.tags.length !== 2) {
+        fails.push('表单 tags 没回填：' + JSON.stringify(p.form.tags))
+      }
+      p.dialog = false
+
+      // 5) 多选筛选：SSE 请求地址应带 tag=web,db
+      p.filter.tags = ['web', 'db']
+      setTimeout(() => {
+        const last = CALLS[CALLS.length - 1] || ''
+        if (last.indexOf('tag=web,db') < 0) fails.push('筛选请求应带 tag=web,db，实际 ' + JSON.stringify(last))
+        document.getElementById('out').textContent =
+          'viewport=' + window.innerWidth + 'x' + window.innerHeight +
+          '  options=' + p.tagOptions.length + '  calls=' + JSON.stringify(CALLS.slice(-2)) + '\n' +
+          (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：标签枚举多选符合预期')
+      }, 500)
+    }, 300)
+    return
+  }
+  document.getElementById('out').textContent = 'FAIL：' + fails.join('；')
+}, 1800)
+  </script>
+</body>
+</html>

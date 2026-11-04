@@ -6,6 +6,7 @@
 package containerscan
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -40,11 +41,105 @@ type Handler struct {
 	mu    sync.Mutex
 	tasks map[string]*scanTask
 
+	// aiTasks 按 scan_id 记录 AI 分析的在途状态。
+	//
+	// 为什么要有这张表：AI 生成被设计成「脱离请求生命周期」——
+	// 用户关掉弹框、切换记录、甚至离开页面，生成都必须跑完并落库（需求：关闭不中断）。
+	// 于是请求上下文只负责「把增量推给当前还连着的客户端」，真正的状态得自己记一份：
+	// 防重复触发、给回访的页面一个「还在分析中」的答案。
+	aiMu    sync.Mutex
+	aiTasks map[int64]*aiTaskState
+
 	install installJob // 引擎自动安装（单例，同一时刻只允许一个）
 }
 
 func NewHandler(d Deps) *Handler {
-	return &Handler{d: d, tasks: map[string]*scanTask{}}
+	return &Handler{
+		d:       d,
+		tasks:   map[string]*scanTask{},
+		aiTasks: map[int64]*aiTaskState{},
+	}
+}
+
+// aiTaskState 一条扫描记录的 AI 分析状态（只存内存：进程重启即失效，
+// 但结论本身已落库，重启后照样能看，只是看不到「进行中」）。
+type aiTaskState struct {
+	Running bool
+	Started time.Time
+	Error   string
+	// Stopped 被用户手动停止：前端要把它和「生成失败」区分开 ——
+	// 停止是用户主动的行为，弹红色错误没有道理。
+	Stopped bool
+	// Cancel 取消生成（用户点停止）；由 StartAI 在启动生成前登记。
+	Cancel context.CancelFunc
+}
+
+// aiState 取某条记录的 AI 任务状态（不存在返回 nil）。
+func (h *Handler) aiState(scanID int64) *aiTaskState {
+	h.aiMu.Lock()
+	defer h.aiMu.Unlock()
+	return h.aiTasks[scanID]
+}
+
+// aiBegin 抢占式启动：已经在跑就返回 false，避免同一条记录被重复生成。
+func (h *Handler) aiBegin(scanID int64) bool {
+	h.aiMu.Lock()
+	defer h.aiMu.Unlock()
+	if st, ok := h.aiTasks[scanID]; ok && st.Running {
+		return false
+	}
+	h.aiTasks[scanID] = &aiTaskState{Running: true, Started: time.Now()}
+	return true
+}
+
+// aiAttachCancel 登记取消函数（生成真正开始前调用）。
+func (h *Handler) aiAttachCancel(scanID int64, cancel context.CancelFunc) {
+	h.aiMu.Lock()
+	defer h.aiMu.Unlock()
+	if st, ok := h.aiTasks[scanID]; ok {
+		st.Cancel = cancel
+	}
+}
+
+// aiRequestStop 用户点「停止」：立刻把状态置为非运行并取消生成。
+//
+// 先改状态再 cancel 是有意的：前端停止后会马上停轮询，若状态还写着 running，
+// 它下次进来又会以为「还在生成」。
+func (h *Handler) aiRequestStop(scanID int64) bool {
+	h.aiMu.Lock()
+	defer h.aiMu.Unlock()
+	st, ok := h.aiTasks[scanID]
+	if !ok || !st.Running {
+		return false
+	}
+	if st.Cancel != nil {
+		st.Cancel()
+	}
+	st.Running = false
+	st.Stopped = true
+	st.Error = ""
+	return true
+}
+
+// aiFinish 收尾：running=false，失败原因留给回访页面展示。
+func (h *Handler) aiFinish(scanID int64, errMsg string) {
+	h.aiMu.Lock()
+	defer h.aiMu.Unlock()
+	h.aiTasks[scanID] = &aiTaskState{Running: false, Started: time.Now(), Error: errMsg}
+}
+
+// aiStopped 生成被用户取消后的收尾（不落库、不算错误）。
+func (h *Handler) aiStopped(scanID int64) {
+	h.aiMu.Lock()
+	defer h.aiMu.Unlock()
+	h.aiTasks[scanID] = &aiTaskState{Running: false, Started: time.Now(), Stopped: true}
+}
+
+// aiForget 删记录时清掉状态，避免内存里留孤儿。
+func (h *Handler) aiForget(scanID int64) {
+	h.aiMu.Lock()
+	defer h.aiMu.Unlock()
+	delete(h.aiTasks, scanID)
 }
 
 // scanTask 一次扫描的在途状态。结论落库，这里只留进度与展示字段。
@@ -217,21 +312,22 @@ func (h *Handler) runScan(key string, scanID int64, reg *model.Registry, opt sca
 		return
 	}
 
-	digest, osFamily, osVersion, vulns := convertReport(rep)
-	scan.Digest, scan.OSFamily, scan.OSVersion = digest, osFamily, osVersion
-	scan.VulnTotal = len(vulns)
-	scan.Critical, scan.High, scan.Medium, scan.Low, scan.Unknown, scan.Fixable = summarize(vulns)
-	if len(vulns) >= maxVulnsPerScan {
+	sum := convertReport(rep)
+	scan.Digest, scan.OSFamily, scan.OSVersion = sum.Digest, sum.OSFamily, sum.OSVersion
+	scan.Ecosystems = strings.Join(sum.Ecosystems, ",")
+	scan.VulnTotal = len(sum.Vulns)
+	scan.Critical, scan.High, scan.Medium, scan.Low, scan.Unknown, scan.Fixable = summarize(sum.Vulns)
+	if len(sum.Vulns) >= maxVulnsPerScan {
 		scan.Error = fmt.Sprintf("结果超过 %d 条，已截断", maxVulnsPerScan)
 	}
 	scan.Status = "done"
 
-	if err := h.d.Scans.Finish(scan, vulns); err != nil {
+	if err := h.d.Scans.Finish(scan, sum.Vulns); err != nil {
 		h.setTask(key, "error", "保存扫描结果失败："+err.Error())
 		return
 	}
 	// 保留策略失败不影响本次结果（只是历史会多堆几行）
 	_ = h.d.Scans.PruneKeep(reg.ID, opt.Image, keepPerImage)
-	h.setTask(key, "done", fmt.Sprintf("完成：发现 %d 个漏洞（严重 %d / 高危 %d），耗时 %s",
+	h.setTask(key, "done", fmt.Sprintf("完成：发现 %d 个依赖漏洞（严重 %d / 高危 %d），耗时 %s",
 		scan.VulnTotal, scan.Critical, scan.High, formatDuration(scan.DurationMs)))
 }

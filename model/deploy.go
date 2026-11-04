@@ -2,21 +2,38 @@ package model
 
 import "encoding/json"
 
+// 部署目标：模板在哪儿落地。
+//   - host：Docker / 二进制，落到主机（默认，兼容全部存量模板）
+//   - k8s ：在控制面节点上生成 manifest.yaml 并 kubectl apply
+//
+// 两者共用同一条「渲染 → 落盘 → 远程执行」链路，故用同一张模板表 + 一个标识区分，
+// 而不是并行维护两套模板体系。
+const (
+	DeployTargetHost = "host"
+	DeployTargetK8s  = "k8s"
+)
+
 // DeployTemplate 部署模板：shell 正文 + 变量声明 + 分类/前置依赖。
 type DeployTemplate struct {
 	ID          int64           `json:"id"`
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	Category    string          `json:"category"` // 功能分类：系统/工具/中间件/…（内置/自定义另有 is_builtin 徽标，二者并存）
+	Target      string          `json:"target"`   // host（默认）| k8s
 	Script      string          `json:"script"`
 	Variables   json.RawMessage `json:"variables"` // [{name,label,default,required}]
 	Services    json.RawMessage `json:"services"`  // [{name,url,web}]
 	Requires    json.RawMessage `json:"requires"`  // [{check,hint}] 前置依赖检查
 	Configs     json.RawMessage `json:"configs"`   // [{key,label,file,hint,required}] 可被用户覆盖的配置文件
 	Tags        json.RawMessage `json:"tags"`      // ["关系型","时序"...] 类型标签（卡片小便签）
-	IsBuiltin   bool            `json:"is_builtin"`
-	CreatedAt   string          `json:"created_at"`
-	UpdatedAt   string          `json:"updated_at"`
+	// Assets 模板声明的离线资产（与套件共用 data/assets 与 stack_assets 台账）：
+	// [{key,version,file_name,remote_dir,desc,fetch_urls}]。
+	// 部署前由平台把本地已有的资产经 SFTP 推到目标机，脚本优先用本地文件；
+	// 本地缺失/分发失败时脚本再现场下载兜底。
+	Assets    json.RawMessage `json:"assets"`
+	IsBuiltin bool            `json:"is_builtin"`
+	CreatedAt string          `json:"created_at"`
+	UpdatedAt string          `json:"updated_at"`
 }
 
 // TemplateConfig 模板中声明的一个「可由用户覆盖」的配置文件。

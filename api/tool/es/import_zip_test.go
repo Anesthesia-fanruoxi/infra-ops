@@ -198,7 +198,7 @@ func TestZipEntryMatch(t *testing.T) {
 		{"2026-10-13/ccysh_error_2026-10-13.log", "access", false},
 		{"2026-10-13/ccysh_error_2026-10-13.log", "*error*.log", true},
 		{"2026-10-13/ccysh_error_2026-10-13.log", "*access*.log", false},
-		{"A_ACCESS.log", "access", true},          // 大小写不敏感
+		{"A_ACCESS.log", "access", true},           // 大小写不敏感
 		{"2026-10-13/a.log", "2026-10-13/*", true}, // 带 / 按全路径
 		{"2026-10-14/a.log", "2026-10-13/*", false},
 		{"xx/access_error.log", "access", true},
@@ -258,5 +258,92 @@ func TestZipSourceFilterBadGlob(t *testing.T) {
 	makeZipFile(t, p, []zipIn{{"app.log", "x\n"}})
 	if _, err := newZipSource(p, "*[abc"); err == nil || !strings.Contains(err.Error(), "通配符") {
 		t.Fatalf("非法通配符应报错，实际 %v", err)
+	}
+}
+
+// TestOpenSourceSniffByContent 按内容识别容器格式，而不是按扩展名。
+//
+// 用户实际场景：`tar cvf a.tar.gz` 生成的是**未压缩 tar**（gzip 那步没执行），
+// 按后缀走 gzip.NewReader 就报 "gzip: invalid header"。这里把三种真实形态都跑一遍，
+// 文件名故意和内容不一致，确保实现没有退回「看后缀」的老路。
+func TestOpenSourceSniffByContent(t *testing.T) {
+	entries := []zipIn{{name: "app/access.log", content: "hello\n"}}
+
+	// 1) 纯 tar，却叫 .tar.gz（用户遇到的形态）
+	plainTar := filepath.Join(t.TempDir(), "plain.tar.gz")
+	f, err := os.Create(plainTar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(f)
+	for _, e := range entries {
+		_ = tw.WriteHeader(&tar.Header{Name: e.name, Mode: 0o644, Size: int64(len(e.content)), Typeflag: tar.TypeReg})
+		_, _ = tw.Write([]byte(e.content))
+	}
+	_ = tw.Close()
+	_ = f.Close()
+
+	src, err := openSource(plainTar, "")
+	if err != nil {
+		t.Fatalf("纯 tar（.tar.gz 命名）应能打开，实际: %v", err)
+	}
+	if zs, ok := src.(*zipSource); !ok || len(zs.files) != 1 {
+		t.Fatalf("应解出 1 个文件，实际 %v", src)
+	}
+	src.Close()
+
+	// 2) 真正 gzip 压缩的 tar（pigz 产出的就是这种标准 gzip 流）
+	gzTar := filepath.Join(t.TempDir(), "real.tar.gz")
+	makeTarGzFile(t, gzTar, entries)
+	src2, err := openSource(gzTar, "")
+	if err != nil {
+		t.Fatalf("gzip tar 应能打开: %v", err)
+	}
+	if zs, ok := src2.(*zipSource); !ok || len(zs.files) != 1 {
+		t.Fatalf("gzip 包应解出 1 个文件，实际 %v", src2)
+	}
+	src2.Close()
+
+	// 3) zip 改名成 .tar.gz：仍按内容走 zip
+	zipPath := filepath.Join(t.TempDir(), "renamed.tar.gz")
+	makeZipFile(t, zipPath, entries)
+	src3, err := openSource(zipPath, "")
+	if err != nil {
+		t.Fatalf("zip 改名后应能打开: %v", err)
+	}
+	if zs, ok := src3.(*zipSource); !ok || len(zs.files) != 1 {
+		t.Fatalf("zip 应解出 1 个文件，实际 %v", src3)
+	}
+	src3.Close()
+}
+
+// TestOpenSourceTruncatedGzip 截断的 gzip 包要报「不完整」并给出校验方法，
+// 而不是把 expected 的 unexpected EOF 原样抛给用户（他会以为是代码问题）。
+func TestOpenSourceTruncatedGzip(t *testing.T) {
+	dir := t.TempDir()
+	full := filepath.Join(dir, "full.tar.gz")
+	// 造点内容让压缩后足够长，截一半仍保留 gzip 头
+	makeTarGzFile(t, full, []zipIn{
+		{name: "app/access.log", content: strings.Repeat("2026-10-29 INFO hello world\n", 200)},
+	})
+	data, err := os.ReadFile(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trunc := filepath.Join(dir, "trunc.tar.gz")
+	if err := os.WriteFile(trunc, data[:len(data)/2], 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = openSource(trunc, "")
+	if err == nil {
+		t.Fatal("截断的包应报错")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "不完整") {
+		t.Fatalf("应提示「压缩包不完整」，实际：%s", msg)
+	}
+	if !strings.Contains(msg, "gzip -t") {
+		t.Fatalf("应给出 gzip -t 校验方法，实际：%s", msg)
 	}
 }

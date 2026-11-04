@@ -52,6 +52,7 @@ const ICONS = {
   es: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.2" y2="16.2"/><line x1="8" y1="11" x2="14" y2="11" stroke-opacity=".7"/></svg>',
   sftp: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6"/><path d="m9 14 3 3 3-3"/></svg>',
   mysql: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>',
+  nacos: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.5"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><circle cx="5" cy="19" r="2"/><path d="M6.6 6.6l3.2 3.2M17.4 6.6l-3.2 3.2M17.4 17.4l-3.2-3.2M6.6 17.4l3.2-3.2"/></svg>',
   redis: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
   metrics: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 12 7 12 10 5 14 19 17 12 21 12"/></svg>',
   linuxpatch: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 11.5 11.2 13.7 15.5 9.4"/></svg>',
@@ -74,6 +75,7 @@ const routes = {
   es: { title: 'Elasticsearch', sub: '集群概览 · 索引管理 · 文档查询' },
   sftp: { title: 'SFTP', sub: '远程文件浏览 · 上传 · 下载' },
   mysql: { title: 'MySQL', sub: '库表浏览 · SQL 查询 · 结果导出' },
+  nacos: { title: 'Nacos', sub: '命名空间切换 · 配置检索 / 查看 / 编辑发布' },
   redis: { title: 'Redis', sub: 'Key 浏览 · 结尾模糊匹配 · 值预览' },
   metrics: { title: '监控查询', sub: 'PromQL 查询 · AI 生成与解读 · 趋势绘图' },
   linuxpatch: { title: '漏洞修复', sub: 'RHEL 系 / Debian / Ubuntu 安全更新扫描 · 修复计划表与执行（需重启默认拦截；不删除不重启）' },
@@ -156,6 +158,9 @@ app.component('empty-state', {
 // 定义于 pages/ai_records.js，全局注册后工具页面模板可直接以 <ai-records> 引用）
 app.component('ai-records', window.AIRecords)
 
+// 全局组件：平台 MySQL 连接选择器（部署中心与套件向导共用，定义于 mysql_conn_select.js）
+app.component('mysql-conn-select', window.MySQLConnSelect)
+
 // 布局
 app.component('app-layout', {
   props: ['currentPage', 'tabs', 'version'],
@@ -178,6 +183,7 @@ app.component('app-layout', {
       <div class="nav-item" :class="{active:currentPage==='sftp'}" @click="$emit('nav','sftp')"><span class="nav-icon">` + ICONS.sftp + `</span>SFTP</div>
       <div class="nav-item" :class="{active:currentPage==='docs'}" @click="$emit('nav','docs')"><span class="nav-icon">` + ICONS.docs + `</span>文档速览</div>
       <div class="nav-item" :class="{active:currentPage==='mysql'}" @click="$emit('nav','mysql')"><span class="nav-icon">` + ICONS.mysql + `</span>MySQL</div>
+      <div class="nav-item" :class="{active:currentPage==='nacos'}" @click="$emit('nav','nacos')"><span class="nav-icon">` + ICONS.nacos + `</span>Nacos</div>
       <div class="nav-item" :class="{active:currentPage==='redis'}" @click="$emit('nav','redis')"><span class="nav-icon">` + ICONS.redis + `</span>Redis</div>
       <div class="nav-item" :class="{active:currentPage==='metrics'}" @click="$emit('nav','metrics')"><span class="nav-icon">` + ICONS.metrics + `</span>监控查询</div>
       <div class="nav-item" :class="{active:currentPage==='linuxpatch'}" @click="$emit('nav','linuxpatch')"><span class="nav-icon">` + ICONS.linuxpatch + `</span>漏洞修复</div>
@@ -255,6 +261,8 @@ app.component('page-es', window.ESPage)
 app.component('page-sftp', window.SFTPPage)
 // MySQL 工具：子组件（树 / 结果网格）先于页面注册，页面里以 components 引用
 app.component('page-mysql', window.MySQLPage)
+// Nacos 工具：配置控制台作为子组件由页面引用
+app.component('page-nacos', window.NacosPage)
 // Redis 工具：key 浏览器与值预览都是子组件，由 RedisPage 自行引用
 app.component('page-redis', window.RedisPage)
 // 监控查询：图表 / AI 面板由 MetricsPage 自行引用（metrics.js 内部已完成注册依赖）

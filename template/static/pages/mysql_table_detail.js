@@ -95,8 +95,16 @@ window.MySQLTableDetail = {
         </el-table-column>
       </el-table>
 
-      <div v-else class="mysql-ddl">
-        <pre v-if="ddl">{{ ddl }}</pre>
+      <div v-else class="mysql-ddl mysql-ddl-pane">
+        <template v-if="ddl">
+          <div class="mysql-ddl-bar">
+            <span class="mysql-ddl-meta">{{ ddlLines }} 行 · {{ ddl.length }} 字符</span>
+            <el-button text size="small" @click="copyDDL">
+              <el-icon style="margin-right:4px"><CopyDocument /></el-icon>复制 DDL
+            </el-button>
+          </div>
+          <pre class="mysql-sql" v-html="ddlHtml"></pre>
+        </template>
         <empty-state v-else :text="ddlError || '未取到建表语句'" />
       </div>
     </div>
@@ -105,6 +113,18 @@ window.MySQLTableDetail = {
 </div>`,
   data() {
     return { loading: false, sub: 'fields', status: {}, columns: [], indexes: [], ddl: '', ddlError: '' }
+  },
+  computed: {
+    // ddlLines 给个体量感：几百行的建表语句和几行的，复制前的心理预期不一样
+    ddlLines() {
+      const s = String(this.ddl || '')
+      return s ? s.split('\n').length : 0
+    },
+    // ddlHtml 语法高亮后的 DDL。highlightSQL 内部逐段转义，v-html 是安全的；
+    // 复制仍然用 this.ddl 原文，不受标签影响。
+    ddlHtml() {
+      return window.highlightSQL ? window.highlightSQL(this.ddl) : String(this.ddl || '')
+    }
   },
   watch: {
     table() { this.reload() },
@@ -120,6 +140,13 @@ window.MySQLTableDetail = {
       this.ddlError = ''
       this.sub = 'fields'
       this.load()
+    },
+    // copyDDL 一键复制建表语句（走公共 clipboard.js，WebView 下有 execCommand 兜底）
+    copyDDL() {
+      if (!this.ddl) { this.$message.warning('还没有取到建表语句'); return }
+      // 公共复制没加载时明确报出来：静默失败会让人以为是「点了没反应」
+      if (!window.copyText) { this.$message.error('复制组件未加载（clipboard.js），请重启应用'); return }
+      window.copyText(this.ddl, '已复制建表语句')
     },
     async load() {
       if (!this.table || !this.schema) return

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"sync/atomic"
 
-	"infra-ops/api/deploy"
 	"infra-ops/model"
 	"infra-ops/store"
 	"infra-ops/store/stackkit"
@@ -116,7 +115,7 @@ func (h *stackHandler) runPhaseNode(runID int64, instanceID int64, mode string, 
 
 		params := map[string]string{}
 		_ = json.Unmarshal([]byte(host.ParamsJSON), &params)
-		rendered, rerr := deploy.RenderScript(script, varsJSON, privatizeImages(params))
+		rendered, rerr := h.renderStackScript(script, varsJSON, params)
 		if rerr != nil {
 			host.NodeStatus = "failed"
 			host.Status = "failed"
@@ -221,7 +220,7 @@ func (h *stackHandler) runPhaseBootstrap(runID int64, mode string, d stackkit.Dr
 			h.appendLog(runID, "bootstrap", 0, "", "参数默认值补全失败: "+derr.Error())
 		}
 	}
-	rendered, rerr := deploy.RenderScript(script, varsJSON, privatizeImages(params))
+	rendered, rerr := h.renderStackScript(script, varsJSON, params)
 	if rerr != nil {
 		leader.BootstrapStatus = "failed"
 		leader.Status = "failed"

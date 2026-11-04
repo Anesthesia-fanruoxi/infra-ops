@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>measure · 主机安全最近采集</title>
+  <link rel="stylesheet" href="../template/static/vendor/element-plus.css">
+  <link rel="stylesheet" href="../template/static/style.css">
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { background: #F4F6FA; }
+    #app { height: 100%; display: flex; flex-direction: column; }
+    #app > .content { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 16px 20px; box-sizing: border-box; }
+    #app > .content > .page-fade { flex: 1; min-height: 0; }
+    #out {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 999999;
+      margin: 0; padding: 8px 12px; background: #111827; color: #A7F3D0;
+      font: 12.5px/1.5 Consolas, Menlo, monospace; white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <pre id="out">pending</pre>
+
+  <script src="../template/static/vendor/vue.global.prod.js"></script>
+  <script src="../template/static/vendor/element-plus.min.js"></script>
+  <script src="../template/static/vendor/element-plus-icons-vue.min.js"></script>
+  <script src="../template/static/vendor/element-plus-zh-cn.min.js"></script>
+  <script src="../template/static/markdown.js"></script>
+  <script src="../template/static/clipboard.js"></script>
+  <script src="../template/static/pages/hostsec.js"></script>
+
+  <script>
+window.onerror = function (msg, src, line, col) {
+  const o = document.getElementById('out')
+  if (o) o.textContent = 'JS ERROR: ' + msg + ' @' + line + ':' + col
+  return false
+}
+
+const HOSTS = [
+  { id: 1, name: 'web-01', ip: '10.0.0.1', tag: 'web', status: 'online', info_json: '{"os":"Rocky 9.4"}' },
+  { id: 2, name: 'web-02', ip: '10.0.0.2', tag: 'web', status: 'online', info_json: '{"os":"Alibaba Cloud Linux 3"}' },
+  { id: 3, name: 'db-01', ip: '10.0.0.3', tag: 'db', status: 'online', info_json: '{}' }
+]
+
+// 1、2 号有最近采集，3 号没有 —— 用来验证「进入页面直接显示 / 未采集」
+const LATEST = {
+  1: { host_id: 1, report_id: 101, os: 'Rocky 9.4', created_at: '2026-10-26 09:12:00', danger: 2, warn: 5 },
+  2: { host_id: 2, report_id: 102, os: 'Alibaba Cloud Linux 3', created_at: '2026-10-25 18:03:00', danger: 0, warn: 1 }
+}
+
+const REPORT = {
+  id: 101, host_id: 1, host_name: 'web-01', host_ip: '10.0.0.1', os: 'Rocky 9.4',
+  created_at: '2026-10-26 09:12:00',
+  findings: JSON.stringify([
+    { module: '审计设施', level: 'danger', title: 'auditd 未运行', detail: '容器/极简镜像常见', evidence: [], advice: 'systemctl enable --now auditd' },
+    { module: '进程与文件', level: 'warn', title: '3 个进程从非标准路径运行', detail: '', evidence: [], advice: '' }
+  ])
+}
+
+window.api = {
+  get(url) {
+    if (url === '/hosts') return Promise.resolve({ code: 0, data: { list: HOSTS, total: HOSTS.length } })
+    if (url === '/hostsec/latest') return Promise.resolve({ code: 0, data: { map: LATEST } })
+    if (url === '/hostsec/report/detail') return Promise.resolve({ code: 0, data: REPORT })
+    if (url === '/hostsec/reports') return Promise.resolve({ code: 0, data: { list: [REPORT] } })
+    return Promise.resolve({ code: 0, data: {} })
+  },
+  post() { return Promise.resolve({ code: 0, data: {} }) }
+}
+
+const app = Vue.createApp({
+  template: '<div class="content"><div class="page-fade"><hostsec-page ref="page" /></div></div>',
+  components: { 'hostsec-page': window.HostsecPage },
+  mounted() {
+    setTimeout(() => { window.__page = this.$refs.page }, 400)
+  }
+})
+app.use(ElementPlus)
+app.mount('#app')
+
+const num = (el, p) => el ? Math.round(el.getBoundingClientRect()[p]) : -1
+setTimeout(() => {
+  const p = window.__page
+  const rows = document.querySelectorAll('.hosts-table tbody tr')
+  const fails = []
+
+  if (!p) { fails.push('页面没挂载') }
+  else {
+    // 1) 进入页面就有最近采集（不点任何按钮）
+    if (!p.latestMap || !p.latestMap[1]) fails.push('进入页面未加载最近采集（latestMap 空）')
+    const cells = document.querySelectorAll('.hs-latest-cell')
+    if (cells.length !== 2) fails.push('有采集记录的主机应显示 2 个可点状态格，实际 ' + cells.length)
+    const none = document.querySelectorAll('.hs-latest-none')
+    if (none.length !== 1) fails.push('未采集的主机应有 1 个「未采集」提示，实际 ' + none.length)
+    if (document.body.textContent.indexOf('2 danger') < 0) fails.push('状态列没显示 danger 计数')
+    if (document.body.textContent.indexOf('未采集') < 0) fails.push('状态列没显示「未采集」')
+
+    // 2) 表头按钮：采集所选（不再叫分析所选）。按按钮文本精确比对——
+    //    全文 indexOf 会把相邻按钮的文字连起来，误判「分析所选」
+    const heads = [...document.querySelectorAll('.header-extra button')].map(b => b.textContent.trim())
+    if (heads.indexOf('采集所选') < 0) fails.push('表头缺少「采集所选」：' + heads.join('|'))
+    if (heads.some(t => t.indexOf('分析所选') >= 0)) fails.push('表头仍残留「分析所选」：' + heads.join('|'))
+
+    // 3) 行内三按钮：采集 / 分析 / 记录；「最近」已去掉
+    if (!document.querySelector('.hosts-table') ||
+        document.body.textContent.indexOf('记录') < 0) fails.push('行内缺少「记录」')
+
+    // 4) 点状态格 → 打开结果抽屉
+    const cell = document.querySelector('.hs-latest-cell')
+    if (cell) {
+      cell.click()
+      setTimeout(() => {
+        if (!p.reportOpen) fails.push('点状态格没有打开采集结果抽屉')
+        finish(fails, p)
+      }, 300)
+      return
+    } else {
+      fails.push('没有可点的状态格')
+    }
+  }
+  finish(fails, p)
+}, 1800)
+
+function finish(fails, p) {
+  document.getElementById('out').textContent =
+    'viewport=' + window.innerWidth + 'x' + window.innerHeight +
+    '  latest=' + Object.keys((p && p.latestMap) || {}).length +
+    '  drawer=' + (p && p.reportOpen) + '\n' +
+    (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：进入页面即显示最近采集，状态可点')
+}
+  </script>
+</body>
+</html>

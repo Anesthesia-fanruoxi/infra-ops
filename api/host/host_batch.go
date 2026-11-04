@@ -25,13 +25,14 @@ const (
 
 // batchCreateReq 批量新增请求体（契约见 docs/04-api.md POST /hosts/batch）。
 type batchCreateReq struct {
-	CredentialID int64  `json:"credential_id" binding:"required"`
-	IPs          string `json:"ips" binding:"required"`
-	Port         int    `json:"port"`
-	Tag          string `json:"tag"`
-	LegacyRole   string `json:"role"` // deprecated role alias
-	Remark       string `json:"remark"`
-	AutoTest     *bool  `json:"auto_test"` // default true
+	CredentialID int64    `json:"credential_id" binding:"required"`
+	IPs          string   `json:"ips" binding:"required"`
+	Port         int      `json:"port"`
+	Tag          string   `json:"tag"`
+	Tags         []string `json:"tags"` // 多标签（下拉多选），与单值 tag 同时维护
+	LegacyRole   string   `json:"role"` // deprecated role alias
+	Remark       string   `json:"remark"`
+	AutoTest     *bool    `json:"auto_test"` // default true
 }
 
 // batchResultItem 单条批量结果。
@@ -59,7 +60,8 @@ func (h *Handler) BatchCreate(c *gin.Context) {
 	if req.Port == 0 {
 		req.Port = 22
 	}
-	req.Tag = normalizeHostTag(req.Tag, req.LegacyRole)
+	tagsJSON, primary := normalizeHostTags(req.Tags, req.Tag)
+	req.Tag = normalizeHostTag(primary, req.LegacyRole)
 	autoTest := true
 	if req.AutoTest != nil {
 		autoTest = *req.AutoTest
@@ -106,7 +108,7 @@ func (h *Handler) BatchCreate(c *gin.Context) {
 			continue
 		}
 		hst := &model.Host{
-			Name: ip, IP: ip, Port: req.Port, Tag: req.Tag,
+			Name: ip, IP: ip, Port: req.Port, Tag: req.Tag, Tags: tagsJSON,
 			Remark: req.Remark, CredentialID: req.CredentialID,
 		}
 		id, err := h.hostRepo.Create(hst)

@@ -51,3 +51,61 @@ func TestQueryCancelRegistry(t *testing.T) {
 	default:
 	}
 }
+
+// TestQueryCancelAbort 「取消」要先在服务端 KILL QUERY 再取消本地 ctx；
+// 没有挂上 kill（还没拿到 thread id）时只是取消 ctx。
+func TestQueryCancelAbort(t *testing.T) {
+	r := newQueryCancelRegistry()
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	t1 := r.register(2, cancel1)
+
+	killed := 0
+	r.attachKiller(2, t1, func() error { killed++; return nil })
+	if !r.cancel(2) {
+		t.Fatal("挂上 kill 后应可取消")
+	}
+	if killed != 1 {
+		t.Fatalf("应先发一次服务端 KILL，实际 %d 次", killed)
+	}
+	select {
+	case <-ctx1.Done():
+	default:
+		t.Fatal("KILL 之后本地 ctx 也应取消")
+	}
+
+	// kill 失败不能阻塞本地取消
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	r.register(3, cancel2)
+	if !r.cancel(3) {
+		t.Fatal("未挂 kill 也应可取消")
+	}
+	select {
+	case <-ctx2.Done():
+	default:
+		t.Fatal("未挂 kill 时应收尾为本地取消")
+	}
+
+	// 旧凭据不能把 kill 挂到新登记上
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	defer cancel3()
+	ctx4, cancel4 := context.WithCancel(context.Background())
+	defer cancel4()
+	old := r.register(4, cancel3)
+	r.register(4, cancel4)
+	attached := 0
+	r.attachKiller(4, old, func() error { attached++; return nil })
+	r.cancel(4)
+	if attached != 0 {
+		t.Fatal("旧凭据不应给新登记挂 kill")
+	}
+	if ctx3.Err() != nil {
+		t.Fatal("旧登记不应被取消")
+	}
+	select {
+	case <-ctx4.Done():
+	default:
+		t.Fatal("取消应落在新登记上")
+	}
+}

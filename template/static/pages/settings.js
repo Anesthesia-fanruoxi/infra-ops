@@ -7,6 +7,8 @@ window.SettingsPage = {
   props: ['page', 'versionData'],
   components: {
     'settings-ai': window.SettingsAI,
+    'settings-deploy': window.SettingsDeploy,
+    'settings-automation': window.SettingsAutomation,
     'settings-system': window.SettingsSystem,
     'settings-tables': window.SettingsTables,
     'settings-backup': window.SettingsBackup
@@ -30,12 +32,18 @@ window.SettingsPage = {
     <div class="tool-intro-copy">
       <span class="tool-eyebrow">SETTINGS</span>
       <h1>设置</h1>
-      <p>AI 接入 · 系统信息 · 数据表 · 备份恢复</p>
+      <p>AI 接入 · 部署执行 · 自动化 · 系统信息 · 数据表 · 备份恢复</p>
     </div>
   </section>
   <el-tabs v-model="tab" class="set-tabs">
     <el-tab-pane label="AI 接入" name="ai">
       <settings-ai />
+    </el-tab-pane>
+    <el-tab-pane label="部署执行" name="deploy" lazy>
+      <settings-deploy />
+    </el-tab-pane>
+    <el-tab-pane label="自动化" name="automation" lazy>
+      <settings-automation />
     </el-tab-pane>
     <el-tab-pane label="系统信息" name="system" lazy>
       <settings-system />

@@ -18,6 +18,7 @@ import (
 	"infra-ops/common/crypto"
 	"infra-ops/model"
 	"infra-ops/store/repo"
+	"infra-ops/store/setting"
 )
 
 const (
@@ -34,19 +35,23 @@ type fieldCacheManager struct {
 	crypto    *crypto.Service
 	esRepo    *repo.ESRepo
 	fieldRepo *repo.ESFieldRepo
+	settings  *setting.SettingsRepo // 自动任务总开关（设置页）
 	// lock 让「手动刷新」与「后台轮次」串行：探测本身是只读的，但两路同时打同一集群没意义
 	lock sync.Mutex
 }
 
 // NewFieldCacheManager 构造后台探测管理器。
-func NewFieldCacheManager(cs *crypto.Service, esRepo *repo.ESRepo, fr *repo.ESFieldRepo) *fieldCacheManager {
-	return &fieldCacheManager{crypto: cs, esRepo: esRepo, fieldRepo: fr}
+func NewFieldCacheManager(cs *crypto.Service, esRepo *repo.ESRepo, fr *repo.ESFieldRepo, settingsRepo *setting.SettingsRepo) *fieldCacheManager {
+	return &fieldCacheManager{crypto: cs, esRepo: esRepo, fieldRepo: fr, settings: settingsRepo}
 }
 
 // Run 以后台循环运行：启动延迟 15s 一次，此后每 24h 一轮。
+// 设置页关闭「自动探活」后每轮都跳过（手动刷新不受影响）。
 func (m *fieldCacheManager) Run(ctx context.Context) {
 	time.Sleep(esFieldProbeStartupDelay)
-	m.round(ctx)
+	if m.autoEnabled() {
+		m.round(ctx)
+	}
 	ticker := time.NewTicker(esFieldProbeInterval)
 	defer ticker.Stop()
 	for {
@@ -54,9 +59,20 @@ func (m *fieldCacheManager) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if !m.autoEnabled() {
+				continue
+			}
 			m.round(ctx)
 		}
 	}
+}
+
+// autoEnabled 后台自动探测是否启用；未装配设置仓储时按启用处理。
+func (m *fieldCacheManager) autoEnabled() bool {
+	if m.settings == nil {
+		return true
+	}
+	return m.settings.AutoProbeEnabled()
 }
 
 // round 一轮全量：遍历全部连接逐个探测。连接级失败不扩散，只记日志。

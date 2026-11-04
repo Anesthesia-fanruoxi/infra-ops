@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>measure · Nacos 合并命名空间</title>
+  <link rel="stylesheet" href="../template/static/vendor/element-plus.css">
+  <link rel="stylesheet" href="../template/static/style.css">
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { background: #F4F6FA; }
+    #app { height: 100%; display: flex; flex-direction: column; }
+    #app > .content { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 16px 20px; box-sizing: border-box; overflow: hidden; }
+    #out {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 99999;
+      margin: 0; padding: 8px 12px; background: #111827; color: #A7F3D0;
+      font: 12.5px/1.5 Consolas, Menlo, monospace; white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <pre id="out">pending</pre>
+
+  <script src="../template/static/vendor/vue.global.prod.js"></script>
+  <script src="../template/static/vendor/element-plus.min.js"></script>
+  <script src="../template/static/vendor/element-plus-icons-vue.min.js"></script>
+  <script src="../template/static/vendor/element-plus-zh-cn.min.js"></script>
+  <script src="../template/static/clipboard.js"></script>
+  <script src="../template/static/config_hl.js"></script>
+  <script src="../template/static/config_diff.js"></script>
+  <script src="../template/static/pages/nacos_console.js"></script>
+
+  <script>
+const NS = [
+  { namespace: '', namespace_show_name: 'public', config_count: 0 },
+  { namespace: 'a-1', namespace_show_name: '生产A', namespace_desc: '蓝', config_count: 4 },
+  { namespace: 'a-2', namespace_show_name: '生产B', namespace_desc: '绿', config_count: 4 },
+  { namespace: 'dev', namespace_show_name: '开发', config_count: 1 }
+]
+
+// 造齐三种状态：一致 / 内容不同 / 只存在一侧
+const CONFIGS = {
+  'a-1': [
+    { data_id: 'application.properties', group: 'DEFAULT_GROUP', type: 'properties', md5: 'm-same-1111' },
+    { data_id: 'common.properties', group: 'DEFAULT_GROUP', type: 'properties', md5: 'm-same-2222' },
+    { data_id: 'gateway-routes.json', group: 'DEFAULT_GROUP', type: '', md5: 'm-diff-aaaa' },
+    { data_id: 'spring.yaml', group: 'DEFAULT_GROUP', type: 'yaml', md5: 'm-same-3333' },
+    { data_id: 'jit-111.yaml', group: 'JIT_GROUP', type: 'yaml', md5: 'm-only-a' },
+    { data_id: 'private-key.yaml', group: 'DEFAULT_GROUP', type: 'yaml', md5: 'm-same-4444' }
+  ],
+  'a-2': [
+    { data_id: 'application.properties', group: 'DEFAULT_GROUP', type: 'properties', md5: 'm-same-1111' },
+    { data_id: 'common.properties', group: 'DEFAULT_GROUP', type: 'properties', md5: 'm-same-2222' },
+    { data_id: 'gateway-routes.json', group: 'DEFAULT_GROUP', type: '', md5: 'm-diff-bbbb' },
+    { data_id: 'spring.yaml', group: 'DEFAULT_GROUP', type: 'yaml', md5: 'm-same-3333' },
+    { data_id: 'private-key.yaml', group: 'DEFAULT_GROUP', type: 'yaml', md5: 'm-same-4444' },
+    { data_id: 'jkyy-issue.yaml', group: 'JIT_GROUP', type: 'yaml', md5: 'm-only-b' }
+  ]
+}
+
+const PROPS = [
+  '# 数据源与连接池',
+  'spring.datasource.druid.url=jdbc:mysql://10.30.6.1:3306/mall?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai',
+  'spring.datasource.druid.username=mall',
+  'spring.datasource.druid.initial-size=10'
+].join('\n')
+
+const JSON_A = '{"routes":[{"id":"order","uri":"lb://order-service"}],"timeout":3000}'
+const JSON_B = '{"routes":[{"id":"order","uri":"lb://order-service"},{"id":"user","uri":"lb://user-service"}],"timeout":5000}'
+const YAML = 'server:\n  port: 8080\n'
+
+const PRIV = [
+  'server:',
+  '  ssl:',
+  '    private-key: MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAb7u0vJd1G0lxJrLJQmZkWq0Bx0wYqFjVq2Kp8vQnTz5aRcUeMiHwLdSgYnO4fP1kBVI+XyZ9tQmJkN3Ls7uTwCzRhGpAoEeIbUxDfMjKlVyWsNnHcTqPrXzZbGyFhVdSwQeRtYuIoPaLkMjNnHbGcVfDxSzAwQeRtYuIoPaLkMjNnHbGcVfDxSzAwKjUhNlPyRwTxGmZcEoVbAsDiHtJqXkFnYwCrMzBpTeUhNlPyRwTxGmZcEoVbAsDiHtJqXkFnYwCrMzBpT',
+  '    key-store: classpath:keystore.p12'
+].join('\n')
+
+const SPRING = [
+  '# spring 配置',
+  'spring:',
+  '  redis:',
+  '    host: ${REDIS_ADDR:10.66.1.50}',
+  '    port: ${REDIS_PORT:30484}',
+  '    password: ${REDIS_PASS:test123456}',
+  '    database: ${REDIS_DB:1}',
+  '  rabbitmq:',
+  '    addresses: ${RABBITMQ_ADDR:10.66.1.50:30892}',
+  '    username: ${RABBITMQ_USER:root}',
+  '    password: ${RABBITMQ_PASSWORD:123456}',
+  'datasource:',
+  '  druid:',
+  '    stat-view-servlet:',
+  '      enabled: true',
+  '      loginUsername: admin',
+  '      loginPassword: 123456',
+  '    testWhileIdle: true',
+  '    testOnBorrow: false',
+  '    poolPreparedStatements: true',
+  '    maxPoolPreparedStatementPerConnectionSize: 20',
+  '    connectionProperties: druid.stat.mergeSql\\=true;druid.stat.slowSqlMillis\\=5000'
+].join('\n')
+
+function detailOf(ns, dataID) {
+  if (dataID === 'private-key.yaml') return { exists: true, md5: 'm-same-4444', type: 'yaml', content: PRIV }
+  if (dataID === 'spring.yaml') return { exists: true, md5: 'm-same-3333', type: 'yaml', content: SPRING }
+  if (dataID === 'application.properties' || dataID === 'common.properties') {
+    return { exists: true, md5: 'm-same-1111', type: 'properties', content: PROPS }
+  }
+  if (dataID === 'gateway-routes.json') {
+    return { exists: true, md5: ns === 'a-1' ? 'm-diff-aaaa' : 'm-diff-bbbb', type: 'json', content: ns === 'a-1' ? JSON_A : JSON_B }
+  }
+  if (dataID === 'jit-111.yaml' && ns === 'a-1') return { exists: true, md5: 'm-only-a', type: 'yaml', content: YAML }
+  if (dataID === 'jkyy-issue.yaml' && ns === 'a-2') return { exists: true, md5: 'm-only-b', type: 'yaml', content: YAML }
+  return { exists: false }
+}
+
+const stateOf = (sides) => {
+  const exists = sides.filter((s) => s.exists).length
+  if (exists === 0) return 'missing'
+  if (exists < sides.length) return 'partial'
+  return new Set(sides.filter((s) => s.exists).map((s) => s.md5)).size > 1 ? 'diff' : 'same'
+}
+
+// 预置一个合并命名空间：收录 2 条（一条一致、一条已经漂移）
+const MERGED = [{
+  id: 7, conn_id: 1, name: '生产配置', namespaces: ['a-1', 'a-2'], remark: '',
+  items: [
+    { data_id: 'application.properties', group: 'DEFAULT_GROUP', type: 'properties', visible: true, sort: 0 },
+    { data_id: 'gateway-routes.json', group: 'DEFAULT_GROUP', type: 'json', visible: true, sort: 1 },
+    { data_id: 'spring.yaml', group: 'DEFAULT_GROUP', type: 'yaml', visible: true, sort: 2 }
+  ]
+}]
+
+function unionOf(nss) {
+  const seen = {}
+  const out = []
+  nss.forEach((ns) => {
+    (CONFIGS[ns] || []).forEach((it) => {
+      const key = it.group + '/' + it.data_id
+      if (seen[key]) return
+      seen[key] = true
+      const sides = nss.map((n) => {
+        const hit = (CONFIGS[n] || []).find((x) => x.data_id === it.data_id && x.group === it.group)
+        return { namespace: n, exists: !!hit, md5: hit ? hit.md5 : '', type: hit ? hit.type : '' }
+      })
+      out.push(Object.assign({}, it, { state: stateOf(sides), sides: sides }))
+    })
+  })
+  return out
+}
+
+window.api = {
+  get(url, opt) {
+    const p = (opt && opt.params) || {}
+    if (url.endsWith('/namespaces')) return Promise.resolve({ code: 0, data: { list: NS } })
+    if (url.endsWith('/merged-ns')) return Promise.resolve({ code: 0, data: { list: MERGED } })
+    const mid = /\/merged-ns\/(\d+)\//.exec(url)
+    if (mid) {
+      const m = MERGED.find((x) => x.id === Number(mid[1]))
+      if (!m) return Promise.resolve({ code: 400, message: 'not found' })
+      if (url.endsWith('/candidates')) {
+        const imported = new Set(m.items.map((i) => i.group + '@' + i.data_id))
+        const list = unionOf(m.namespaces).map((c) => ({
+          data_id: c.data_id, group: c.group, type: c.type, state: c.state, md5: c.md5,
+          sources: c.sides, imported: imported.has(c.group + '@' + c.data_id),
+          selectable: c.state === 'same'
+        }))
+        return Promise.resolve({ code: 0, data: { list: list, namespaces: m.namespaces } })
+      }
+      if (url.endsWith('/configs')) {
+        const union = unionOf(m.namespaces)
+        const rows = m.items.map((stored) => {
+          const hit = union.find((u) => u.data_id === stored.data_id && u.group === stored.group)
+          return hit
+            ? Object.assign({}, hit, { sort: stored.sort })
+            : { data_id: stored.data_id, group: stored.group, type: stored.type, state: 'missing', sort: stored.sort, sources: [] }
+        })
+        return Promise.resolve({ code: 0, data: { list: rows, total: rows.length, page: 1, page_size: 20 } })
+      }
+      if (url.endsWith('/config')) {
+        const sides = m.namespaces.map((ns) => {
+          const d = detailOf(ns, p.data_id)
+          return { namespace: ns, exists: d.exists, md5: d.md5 || '', type: d.type || '', content: d.content || '' }
+        })
+        const main = sides.find((s) => s.exists) || {}
+        return Promise.resolve({ code: 0, data: {
+          data_id: p.data_id, group: p.group, type: main.type || '', md5: main.md5 || '',
+          content: main.content || '', state: stateOf(sides), sides: sides
+        } })
+      }
+    }
+    if (url.endsWith('/configs')) {
+      const list = CONFIGS[p.namespace_id] || []
+      return Promise.resolve({ code: 0, data: { list: list, total: list.length, page: 1, page_size: 20 } })
+    }
+    if (url.endsWith('/config')) {
+      const d = detailOf(p.namespace_id, p.data_id)
+      return Promise.resolve({ code: 0, data: { data_id: p.data_id, group: p.group, type: d.type || '', md5: d.md5 || '', content: d.content || '' } })
+    }
+    return Promise.resolve({ code: 0, data: {} })
+  },
+  post(url, body) {
+    const mid = /\/merged-ns\/(\d+)\//.exec(url)
+    if (mid && url.endsWith('/items')) {
+      const m = MERGED.find((x) => x.id === Number(mid[1]))
+      const union = unionOf(m.namespaces)
+      let added = 0
+      ;((body && body.items) || []).forEach((want) => {
+        const it = union.find((u) => u.data_id === want.data_id && u.group === want.group)
+        if (!it || it.state !== 'same') return
+        if (m.items.some((x) => x.data_id === want.data_id && x.group === want.group)) return
+        m.items.push({ data_id: it.data_id, group: it.group, type: it.type, visible: true, sort: m.items.length })
+        added++
+      })
+      return Promise.resolve({ code: 0, data: { added: added, merged: m } })
+    }
+    if (url.endsWith('/merged-ns')) {
+      const created = { id: 8, conn_id: 1, name: body.name, namespaces: body.namespaces, items: [], remark: '' }
+      MERGED.push(created)
+      return Promise.resolve({ code: 0, data: created })
+    }
+    window.__posted = (window.__posted || 0) + 1
+    return Promise.resolve({ code: 0, data: { published: 2 } })
+  },
+  put(url, body) {
+    const mid = /\/merged-ns\/(\d+)$/.exec(url)
+    if (mid) {
+      const m = MERGED.find((x) => x.id === Number(mid[1]))
+      if (m && body) { m.name = body.name || m.name; m.items = body.items || m.items }
+      return Promise.resolve({ code: 0, data: m })
+    }
+    return Promise.resolve({ code: 0, data: {} })
+  },
+  delete() { return Promise.resolve({ code: 0, data: { deleted: true } }) }
+}
+
+const app = Vue.createApp({
+  template: '<div class="content"><div class="page-fade"><nacos-console ref="console" :conn="conn" /></div></div>',
+  data() {
+    return { conn: { id: 1, name: 'yh8-配置', address: 'http://192.168.6.42:15899', username: 'nacos', namespace: 'a-1' } }
+  },
+  components: { 'nacos-console': window.NacosConsole }
+})
+for (const [name, comp] of Object.entries(ElementPlusIconsVue)) app.component(name, comp)
+window.addEventListener('unhandledrejection', (e) => { window.__err = 'REJECT: ' + (e.reason && (e.reason.stack || e.reason.message) || e.reason) })
+app.config.errorHandler = (err) => {
+  window.__err = String((err && (err.stack || err.message)) || err)
+}
+app.use(ElementPlus)
+let vm = null
+try {
+  vm = app.mount('#app')
+} catch (err) {
+  document.getElementById('out').textContent = 'MOUNT ERROR: ' + (err && err.message ? err.message : err)
+  throw err
+}
+
+const IMP = location.search.indexOf('imp') >= 0
+const EDIT = location.search.indexOf('edit') >= 0
+const DIFF = location.search.indexOf('diff') >= 0
+const FIND = (/[?&]find=([^&]+)/.exec(location.search) || [])[1]
+const DBL = location.search.indexOf('dbl') >= 0
+const EFIND = location.search.indexOf('efind') >= 0
+const PICK = (new URLSearchParams(location.search).get('pick')) || 'gateway-routes.json'
+const NSPICK = (new URLSearchParams(location.search).get('ns')) || ''
+const WPRIV = location.search.indexOf('wpriv') >= 0
+const SELALL = location.search.indexOf('selall') >= 0
+const QS = new URLSearchParams(location.search)
+const CMP = QS.has('cmp')
+const CMPCAND = QS.has('cmpcand')
+const CMPPUB = QS.has('cmppub')
+const CMPHUNK = QS.has('cmphunk')
+
+// 切到合并命名空间 → 打开漂移的那条配置
+setTimeout(() => {
+  const c = vm.$refs.console
+  if (!c || !c.mergedList.length) return
+  // ?ns=a-1 切到真实命名空间（默认进合并空间）
+  if (NSPICK) {
+    const target = c.namespaces.find((n) => n.namespace === NSPICK)
+    if (target) c.selectNs(target)
+  } else {
+    c.selectMerged(c.mergedList[0])
+  }
+  if (IMP) c.openImport()
+}, 600)
+
+setTimeout(() => {
+  if (IMP) return
+  const c = vm.$refs.console
+  const btns = Array.from(document.querySelectorAll('.nacos-item'))
+  const hit = btns.find((b) => b.textContent.indexOf(PICK) >= 0)
+  window.__dbg = 'pick=' + PICK + ' btns=' + btns.length + ' hit=' + !!hit + ' ns=' + c.ns + ' list=' + c.configs.length
+  if (hit) {
+    try {
+      hit.click()
+      const target = c.configs.find((x) => x.data_id === PICK)
+      if (target) c.pick(target).catch((e) => { window.__rej = 'PICK: ' + (e && e.message) })
+      api.get('/nacos/' + c.conn.id + c.scopePath() + '/config', {
+        params: Object.assign({}, c.scopeQuery(), { data_id: PICK, group: 'DEFAULT_GROUP' })
+      }).then((r) => { window.__api = 'code=' + r.code + ' len=' + ((r.data && r.data.content) || '').length },
+              (e) => { window.__api = 'REJ ' + (e && e.message) })
+      window.__dbg += ' picked=' + (!!c.detail && c.detail.data_id)
+    } catch (e) { window.__dbg += ' clickErr=' + e.message }
+  }
+}, 1200)
+
+// 查看态搜索：写入关键字并提交，验证 mark 数与计数
+setTimeout(() => {
+  if (!FIND) return
+  const c = vm.$refs.console
+  if (!c) return
+  c.toggleFind()
+  c.findInput = decodeURIComponent(FIND)
+  c.onFindEnter({})
+}, 1600)
+
+// 预览态 Ctrl+A：应只选中正文（不含行号 / 工具条）
+setTimeout(() => {
+  if (!SELALL) return
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }))
+}, 1750)
+
+// 编辑态搜索：Ctrl+F 开启 → 输入 → 回车
+setTimeout(() => {
+  if (!EFIND) return
+  const c = vm.$refs.console
+  if (!c || !c.detail) return
+  c.startEdit()
+  c.toggleFind()
+  c.findInput = 'REDIS'
+  c.onFindEnter({ shiftKey: false })
+}, 1750)
+
+// 编辑态 / 发布对比：先把内容改出差异，再分别断言
+// 双击正文进编辑
+setTimeout(() => {
+  if (!DBL) return
+  const code = document.querySelector('.nacos-code')
+  if (code) code.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+}, 1800)
+
+// 引入弹窗里对不一致的候选直接开对比
+setTimeout(async () => {
+  if (!CMPCAND) return
+  const c = vm.$refs.console
+  await c.openImport()
+  await c.$nextTick()
+  const cand = (c.candidates || []).find((x) => x.state === 'diff')
+  if (!cand) { window.__cmpcand = '候选里没有不一致的条目'; return }
+  // 按钮必须真的渲染出来（虚拟时间下 DOM patch 晚一轮，先等 nextTick）
+  const hasBtn = Array.from(document.querySelectorAll('.nacos-import-row')).some((r) => r.textContent.indexOf('对比') >= 0)
+  if (!hasBtn) window.__cmpcand = '候选行没有「对比」入口'
+  await c.compareCandidate(cand)
+  await c.$nextTick()
+}, 1300)
+
+// 三栏合并：中间可编辑 → 点「发布合并结果」→ 确认后发布
+setTimeout(async () => {
+  if (!CMPPUB) return
+  const c = vm.$refs.console
+  if (!c || !c.detail) return
+  const waitFor = async (find, cb) => {
+    for (let i = 0; i < 60; i++) {
+      const hit = find()
+      if (hit) return cb(hit)
+      await new Promise((r) => setTimeout(r, 20))
+      await vm.$nextTick()
+    }
+  }
+  c.openCompare()
+  await vm.$nextTick()
+  c.cmpTakeSide(c.cmpRightNs)
+  await vm.$nextTick()
+  const byText = (txt) => Array.from(document.querySelectorAll('.el-button'))
+    .find((b) => b.textContent.trim() === txt)
+  await waitFor(() => byText('发布合并结果'), async (btn) => {
+    window.__cmpEditorVal = (document.querySelector('.nacos-merge3-editor') || {}).value || ''
+    btn.click()
+    await waitFor(() => document.querySelector('.el-message-box'), (box) => {
+      window.__cmpPubBtn = true
+      const ok = box.querySelector('.el-button--primary')
+      if (ok) ok.click()
+      else window.__noOkBtn = true
+    })
+  })
+}, 1750)
+
+// 逐块插入：点左栏 → 应把右侧这一块写进中间；再点右栏 ← 应恢复左侧这一块
+setTimeout(async () => {
+  if (!CMPHUNK) return
+  const c = vm.$refs.console
+  if (!c || !c.detail) return
+  c.openCompare()
+  await vm.$nextTick()
+  let tries = 0
+  const tick = () => {
+    const btns = document.querySelectorAll('.nacos-apply-btn')
+    if (btns.length) {
+      window.__hunkBtn = btns.length
+      const right = (c.cmpSide(c.cmpRightNs) || {}).content || ''
+      const left = (c.cmpSide(c.cmpLeftNs) || {}).content || ''
+      btns[0].click()
+      window.__afterRight = c.cmpContent === right
+      const again = document.querySelectorAll('.nacos-apply-btn')
+      again[again.length - 1].click()
+      window.__afterLeft = c.cmpContent === left
+      return
+    }
+    if (++tries < 40) setTimeout(async () => { await vm.$nextTick(); tick() }, 30)
+  }
+  tick()
+}, 1750)
+
+// 成员对比：等详情加载完再开对比弹窗
+setTimeout(() => {
+  if (!CMP) return
+  const c = vm.$refs.console
+  if (c && c.detail) c.openCompare()
+}, 1750)
+
+setTimeout(() => {
+  if (!EDIT && !DIFF) return
+  const c = vm.$refs.console
+  if (!c || !c.detail) return
+  c.startEdit()
+  if (DIFF) {
+    c.content = c.content + '\n  // 新增：timeout 调到 5000'
+    c.publish()
+  }
+}, 1700)
+
+setTimeout(() => {
+  const chip = document.querySelector('.nacos-ns-tab--vmerge')
+  const fails = []
+  if (window.__err) fails.push('RENDER ERROR: ' + window.__err)
+
+  if (IMP) {
+    const rows = Array.from(document.querySelectorAll('.nacos-import-row'))
+    const off = rows.filter((r) => r.classList.contains('off'))
+    const on = rows.filter((r) => !r.classList.contains('off'))
+    const marks = rows.map((r) => (r.querySelector('.nacos-state') || {}).textContent || '')
+    if (!chip) fails.push('没有合并命名空间标签')
+    // 期望值从 mock 现算，别写死：往 CONFIGS 里加一条样例时断言要跟着走
+    const cand = unionOf(['a-1', 'a-2'])
+    const expectOn = cand.filter((x) => x.state === 'same' && !MERGED[0].items.some((i) => i.data_id === x.data_id && i.group === x.group))
+    if (rows.length !== cand.length) fails.push('候选应有 ' + cand.length + ' 条，实际 ' + rows.length)
+    if (on.length !== expectOn.length) fails.push('可引入的应只有 ' + expectOn.length + ' 条，实际 ' + on.length)
+    if (off.length !== cand.length - expectOn.length) fails.push('置灰条数不对：' + off.length)
+    if (marks.indexOf('内容不一致') < 0 || marks.indexOf('只存在一份') < 0) fails.push('差异没有标注：' + marks.join('|'))
+    document.getElementById('out').textContent =
+      '候选=' + rows.length + ' 可选=' + on.length + ' 置灰=' + off.length + '\n' +
+      'states=[' + marks.join(' / ') + ']\n' +
+      (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：只有一致的配置可引入，差异全部标出')
+    if (location.search.indexOf('clean') >= 0) document.getElementById('out').style.display = 'none'
+    return
+  }
+
+  if (CMPHUNK) {
+    if (window.__err) fails.push('RENDER ERROR: ' + window.__err)
+    if (!window.__hunkBtn) fails.push('差异块旁边没有插入按钮')
+    if (!window.__afterRight) fails.push('点左栏 → 没有把右侧这一块插入中间')
+    if (!window.__afterLeft) fails.push('点右栏 ← 没有把左侧这一块恢复回中间')
+    document.getElementById('out').textContent =
+      '插入按钮=' + (window.__hunkBtn || 0) + '  右侧块→中间=' + !!window.__afterRight + '  左侧块→中间=' + !!window.__afterLeft + '\n' +
+      (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：差异块可逐块插入中间')
+    if (location.search.indexOf('clean') >= 0) document.getElementById('out').style.display = 'none'
+    return
+  }
+
+  if (CMPPUB) {
+    const c = vm.$refs.console
+    const right = c.cmpSide(c.cmpRightNs) || {}
+    if (window.__err) fails.push('RENDER ERROR: ' + window.__err)
+    if (!window.__cmpPubBtn) fails.push('点「发布合并结果」没有弹出确认')
+    if (!window.__posted) fails.push('确认后没有调用发布接口')
+    if (c.cmpDlg) fails.push('确认发布后合并弹窗没有关闭')
+    if (window.__cmpEditorVal !== (right.content || '')) fails.push('「用右侧」没有把内容填进中间编辑区')
+    document.getElementById('out').textContent =
+      '确认框=' + (window.__cmpPubBtn ? 'shown' : 'none') + '  发布调用=' + (window.__posted || 0) + '  弹窗已关=' + !c.cmpDlg +
+      '  中间内容=右侧=' + (window.__cmpEditorVal === (right.content || '')) + '\n' +
+      (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：中间可编辑，确认后发布合并结果')
+    if (location.search.indexOf('clean') >= 0) document.getElementById('out').style.display = 'none'
+    return
+  }
+
+  if (CMPCAND) {
+    const c = vm.$refs.console
+    const names = Array.from(document.querySelectorAll('.nacos-merge3-name')).map((x) => x.textContent.trim())
+    const panes = document.querySelectorAll('.nacos-merge3-pane')
+    const body = document.querySelector('.nacos-merge3-body')
+    const changed = body
+      ? Array.from(body.querySelectorAll('.nacos-diff-row')).filter((r) => r.classList.contains('modified') || r.classList.contains('added') || r.classList.contains('removed'))
+      : []
+    if (window.__err) fails.push('RENDER ERROR: ' + window.__err)
+    if (window.__cmpcand) fails.push(window.__cmpcand)
+    if (!document.querySelector('.nacos-cmp-bar')) fails.push('候选对比没有打开')
+    if (panes.length !== 2) fails.push('候选还没引入，应只显示左右两栏，实际 ' + panes.length)
+    if (document.querySelector('.nacos-merge3-editor')) fails.push('候选不应出现「合并结果」编辑区')
+    if (names.join(',') !== '生产A,生产B') fails.push('候选对比两侧名称不对：' + names.join(','))
+    if (!changed.length) fails.push('候选对比没有高亮差异行')
+    if (c.cmpFromDetail) fails.push('候选对比不应允许直接发布')
+    document.getElementById('out').textContent =
+      '候选对比 栏数=' + panes.length + '  高亮行=' + changed.length + '  两侧=[' + names.join(' / ') + ']  fromDetail=' + c.cmpFromDetail + '\n' +
+      (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：未引入的候选只能看差异，不提供发布')
+    if (location.search.indexOf('clean') >= 0) document.getElementById('out').style.display = 'none'
+    return
+  }
+
+  if (CMP) {
+    const c = vm.$refs.console
+    const bar = document.querySelector('.nacos-cmp-bar')
+    const panes = document.querySelectorAll('.nacos-merge3-pane')
+    const names = Array.from(document.querySelectorAll('.nacos-merge3-name')).map((x) => x.textContent.trim())
+    const editor = document.querySelector('.nacos-merge3-editor')
+    const body = document.querySelector('.nacos-merge3-body')
+    const rows = body ? Array.from(body.querySelectorAll('.nacos-diff-row')) : []
+    const changed = rows.filter((r) => r.classList.contains('added') || r.classList.contains('removed') || r.classList.contains('modified'))
+    const stat = (document.querySelector('.nacos-cmp-stats') || {}).textContent || ''
+    const left = c.cmpSide(c.cmpLeftNs) || {}
+    if (window.__err) fails.push('RENDER ERROR: ' + window.__err)
+    if (!bar) fails.push('合并弹窗没有打开')
+    if (panes.length !== 3) fails.push('应为左 / 中 / 右三栏，实际 ' + panes.length)
+    if (names.join(',') !== '生产A,合并结果,生产B') fails.push('三栏名称不对：' + names.join(','))
+    if (!editor) fails.push('中间缺少可自由编辑的合并结果')
+    if (editor && editor.value !== (left.content || '')) fails.push('中间默认内容不是左侧那份')
+    if (!c.cmpRows.length) fails.push('对比没有产出差异行')
+    if (!changed.length) fails.push('有差异却没有高亮行')
+    if (stat.replace(/\s+/g, '').indexOf('~1') < 0) fails.push('统计没有体现 1 处修改：' + stat.replace(/\s+/g, ' '))
+    if (!body || body.textContent.indexOf('order-service') < 0) fails.push('对比正文没有渲染内容')
+    document.getElementById('out').textContent =
+      '栏数=' + panes.length + '  差异行=' + rows.length + '  高亮=' + changed.length + '  名称=[' + names.join(' / ') + ']\n' +
+      'stats=' + stat.replace(/\s+/g, ' ').trim() + '  中间内容行数=' + String(editor && editor.value || '').split('\n').length + '\n' +
+      (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：左右对照 + 中间可编辑，差异定位准确')
+    if (location.search.indexOf('clean') >= 0) document.getElementById('out').style.display = 'none'
+    return
+  }
+
+  if (EFIND) {
+    const c = vm.$refs.console
+    const bar = document.querySelector('.nacos-find')
+    const marks = document.querySelectorAll('.nacos-edit-hl mark.nacos-search-mark')
+    const cur = document.querySelector('.nacos-edit-hl mark.is-current')
+    const cnt = (document.querySelector('.nacos-find .nacos-search-count') || {}).textContent || ''
+    if (!bar) fails.push('Ctrl+F 没有打开搜索条')
+    if (!c.findOpen) fails.push('搜索状态未打开')
+    if (!marks.length) fails.push('编辑态没有命中高亮')
+    if (!cur) fails.push('没有标出当前命中')
+    const gcount = document.querySelectorAll('.nacos-guide').length
+    if (!gcount) fails.push('缩进参考线没有生成')
+    if (gcount && document.querySelector('.nacos-minimap') === null) fails.push('缺少缩略图')
+    if (c.findTotal !== marks.length) fails.push('计数与标记不一致：' + c.findTotal + '/' + marks.length)
+    if (cnt.indexOf('/' + marks.length) < 0) fails.push('计数显示不对：' + cnt)
+    // 行首不能被横向滚出视口（进编辑态或跳转命中都不该把内容顶出去）
+    if (c.$refs.editTa.scrollLeft !== 0) fails.push('正文被横向滚出视口：scrollLeft=' + c.$refs.editTa.scrollLeft)
+    document.getElementById('out').textContent =
+      '命中=' + marks.length + '  计数=' + cnt + '  当前=' + (cur ? 'yes' : 'no') + '  参考线=' + document.querySelectorAll('.nacos-guide').length + '\n' +
+      'scrollLeft=' + c.$refs.editTa.scrollLeft + '  命中可见=' + (cur && cur.getBoundingClientRect().left >= c.$refs.editTa.getBoundingClientRect().left ? 'yes' : 'no') + '\n' +
+      (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：编辑态 Ctrl+F 搜索可用')
+    if (location.search.indexOf('clean') >= 0) document.getElementById('out').style.display = 'none'
+    return
+  }
+
+  if (DBL) {
+    const ed = document.querySelector('.nacos-edit')
+    const ta = document.querySelector('.nacos-edit-ta')
+    const code = document.querySelector('.nacos-code')
+    if (!ed) fails.push('双击没有进入编辑态')
+    if (!ta) fails.push('编辑态没有输入区')
+    if (code) fails.push('进入编辑后正文视图仍在')
+    document.getElementById('out').textContent =
+      'dblclick → edit=' + (ed ? 'yes' : 'no') + '  textarea=' + (ta ? 'yes' : 'no') + '\n' +
+      (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：双击正文可直接进入编辑')
+    if (location.search.indexOf('clean') >= 0) document.getElementById('out').style.display = 'none'
+    return
+  }
+
+  if (SELALL) {
+    const t = window.getSelection().toString()
+    if (!t) fails.push('Ctrl+A 没有选中任何内容')
+    if (t.indexOf('private-key') < 0) fails.push('选区里没有正文：' + t.slice(0, 40))
+    if (t.indexOf('key-store') < 0) fails.push('选区没有覆盖到最后一行')
+    if (/^\s*\d+\s*\n/.test(t)) fails.push('选区混进了行号')
+    document.getElementById('out').textContent =
+      'len=' + t.length + '  首行=' + (t.split('\n')[0] || '').slice(0, 24) + '\n' +
+      (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：Ctrl+A 只选中正文')
+    if (location.search.indexOf('clean') >= 0) document.getElementById('out').style.display = 'none'
+    return
+  }
+
+  if (WPRIV) {
+    const rows = Array.from(document.querySelectorAll('.nacos-code-row'))
+    const hit = rows.find((r) => r.textContent.indexOf('private-key') >= 0)
+    if (!hit) fails.push('没有找到 private-key 行')
+    else {
+      const txt = hit.querySelector('.nacos-code-txt')
+      const cs = getComputedStyle(txt)
+      // 长值折行后：续行要落在 key 起始列（paddingLeft>0），首行靠负 textIndent 拉回原位
+      if (parseFloat(cs.paddingLeft) <= 0) fails.push('续行没有悬挂缩进：paddingLeft=' + cs.paddingLeft)
+      if (parseFloat(cs.textIndent) >= 0) fails.push('首行没有负缩进：' + cs.textIndent)
+      const wrapped = hit.getBoundingClientRect().height > parseFloat(cs.lineHeight) * 1.5
+      if (!wrapped) fails.push('该行没有折行，场景失效')
+      document.getElementById('out').textContent =
+        'paddingLeft=' + cs.paddingLeft + '  textIndent=' + cs.textIndent + '  rows=' + rows.length + '\n' +
+        (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：折行续行与 key 对齐')
+      if (location.search.indexOf('clean') >= 0) document.getElementById('out').style.display = 'none'
+      return
+    }
+  }
+
+  if (FIND) {
+    const c = vm.$refs.console
+    const marks = document.querySelectorAll('mark.nacos-search-mark')
+    const current = document.querySelector('mark.nacos-search-mark.is-current')
+    const cnt = (document.querySelector('.nacos-search-count') || {}).textContent || ''
+    if (!marks.length) fails.push('没有高亮命中')
+    if (marks.length !== c.findTotal) fails.push('高亮数与计数不一致：' + marks.length + ' / ' + c.findTotal)
+    if (!current) fails.push('没有标出当前命中')
+    if (cnt.indexOf('/' + marks.length) < 0) fails.push('计数显示不对：' + cnt)
+
+    // 搜索框必须是正文里的浮层（右上角），不能横在正文上方占一行
+    const panel = document.querySelector('.nacos-find')
+    if (!panel) fails.push('搜索浮层不存在')
+    else {
+      if (getComputedStyle(panel).position !== 'absolute') fails.push('搜索框没有浮在正文上：' + getComputedStyle(panel).position)
+      if (!panel.parentElement.classList.contains('nacos-code-wrap')) fails.push('搜索浮层不在正文容器里')
+      if (panel.getBoundingClientRect().top < document.querySelector('.nacos-code').getBoundingClientRect().top) fails.push('搜索浮层跑到了正文上方')
+    }
+
+    // 预览工具条只留「全屏」，搜索 / 不折行 / 复制 三个按钮都该没了
+    const ops = Array.from(document.querySelectorAll('.nacos-viewer-ops .el-button')).map((b) => b.textContent.trim())
+    if (ops.length !== 1 || ops[0] !== '全屏') fails.push('预览工具条按钮不对：[' + ops.join(',') + ']')
+
+    // 值统一橘色；只有独立成值的布尔才用布尔色（connectionProperties 里的 =true 属于值的一部分）
+    const bools = document.querySelectorAll('.nacos-code .cf-hl-bool')
+    if (bools.length !== 4) fails.push('布尔着色数量不对：' + bools.length + '（应为 4 个独立布尔）')
+    if (!document.querySelector('.nacos-code .cf-hl-val')) fails.push('值没有统一着色')
+    const conn = Array.from(document.querySelectorAll('.nacos-code-row')).find((r) => r.textContent.indexOf('connectionProperties') >= 0)
+    if (!conn) fails.push('测试配置里没有 connectionProperties 行')
+    else {
+      if (conn.querySelector('.cf-hl-bool')) fails.push('connectionProperties 里的 true 被当成了布尔')
+      if (!conn.querySelector('.cf-hl-val')) fails.push('connectionProperties 的值没有着色')
+    }
+
+    document.getElementById('out').textContent =
+      'keyword=' + decodeURIComponent(FIND) + '  命中=' + marks.length + '  计数=' + cnt + '\n' +
+      'panel=' + (panel ? getComputedStyle(panel).position + '@' + Math.round(panel.getBoundingClientRect().top) : 'none') + '  ops=[' + ops.join(',') + ']  bool=' + bools.length + '\n' +
+      (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：搜索高亮与定位正常')
+    if (location.search.indexOf('clean') >= 0) document.getElementById('out').style.display = 'none'
+    return
+  }
+
+  if (EDIT || DIFF) {
+    const c = vm.$refs.console
+    const gut = Array.from(document.querySelectorAll('.nacos-edit-gutter > div'))
+    const hl = document.querySelector('.nacos-edit-hl')
+    if (gut.length !== c.editLineCount) fails.push('行号数量与内容行数不一致：' + gut.length + ' / ' + c.editLineCount)
+    if (!hl) fails.push('编辑态没有高亮层')
+    if (hl && hl.textContent !== c.content) fails.push('高亮层与 textarea 内容不一致（会错行）')
+    if (hl && !hl.querySelector('.cf-hl-key')) fails.push('编辑态没有语法着色')
+
+    if (DIFF) {
+      const dlg = document.querySelector('.nacos-diff-body')
+      const rows = Array.from(document.querySelectorAll('.nacos-diff-row'))
+      const addRows = rows.filter((r) => r.classList.contains('added') || r.classList.contains('modified'))
+      const stat = (document.querySelector('.nacos-diff-tip') || {}).textContent || ''
+      if (!dlg) fails.push('发布前没有弹出对比')
+      if (!addRows.length) fails.push('对比里没有标出新增的行')
+      if (stat.indexOf('+1') < 0) fails.push('统计没有体现新增 1 行：' + stat.replace(/\s+/g, ' '))
+      document.getElementById('out').textContent =
+        '行号=' + gut.length + '  高亮一致=' + (hl && hl.textContent === c.content) +
+        '  对比行=' + rows.length + '  新增行=' + addRows.length + '\n' +
+        'stats=' + stat.replace(/\s+/g, ' ').trim() + '\n' +
+        (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：编辑态行号 / 高亮对齐，发布前有行级对比')
+      if (location.search.indexOf('clean') >= 0) document.getElementById('out').style.display = 'none'
+      return
+    }
+    document.getElementById('out').textContent =
+      '行号=' + gut.length + '  内容行=' + c.editLineCount + '  高亮一致=' + (hl && hl.textContent === c.content) + '\n' +
+      (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：编辑态行号与高亮层对齐')
+    if (location.search.indexOf('clean') >= 0) document.getElementById('out').style.display = 'none'
+    return
+  }
+
+  const tabs = Array.from(document.querySelectorAll('.nacos-ns-tab'))
+  const items = Array.from(document.querySelectorAll('.nacos-item'))
+  if (window.__err) fails.push('RENDER ERROR: ' + window.__err)
+  const states = items.map((i) => (i.querySelector('.nacos-state') || {}).textContent || '')
+  const bar = document.querySelector('.nacos-merge-bar')
+  const sides = Array.from(document.querySelectorAll('.nacos-merge-side-name')).map((n) => n.textContent)
+  const fmt = document.querySelector('.nacos-detail-title .nacos-fmt')
+  const rows = document.querySelectorAll('.nacos-code-row').length
+  const meta = (document.querySelector('.nacos-detail-meta') || {}).textContent || ''
+
+  if (!chip) fails.push('没有合并命名空间标签')
+  if (chip && !chip.classList.contains('active')) fails.push('合并标签未激活')
+  const delBtn = Array.from(document.querySelectorAll('.nacos-detail-ops .el-button')).some((b) => b.textContent.trim() === '删除')
+  if (delBtn) fails.push('详情里还有删除按钮')
+  const newBtn = Array.from(document.querySelectorAll('.header-extra .el-button')).some((b) => b.textContent.indexOf('新建配置') >= 0)
+  if (newBtn) fails.push('合并空间仍显示新建配置')
+  if (tabs.length !== NS.length + 1) fails.push('标签数量 ' + tabs.length + '（真实 ' + NS.length + ' + 合并 1）')
+  if (items.length !== MERGED[0].items.length) fails.push('合并空间应只列收录的 ' + MERGED[0].items.length + ' 条，实际 ' + items.length)
+  if (states.filter((s) => s === '内容不一致').length !== 1) fails.push('漂移的条目没有标注：' + states.join('|'))
+  if (!bar) fails.push('打开漂移配置没有差异条')
+  if (sides.join(',') !== '生产A,生产B') fails.push('差异条两侧名称不对：' + sides.join(','))
+  if (!fmt || fmt.textContent.trim() !== 'JSON') fails.push('格式标注不对：' + (fmt && fmt.textContent))
+  if (rows < 5) fails.push('正文没按行渲染：' + rows)
+  if (meta.indexOf('合并 · 生产A + 生产B') < 0) fails.push('详情没标明合并来源：' + meta.replace(/\s+/g, ' '))
+
+  document.getElementById('out').textContent =
+    'tabs=' + tabs.length + '  items=' + items.length + '  states=[' + states.join(' / ') + ']\n' +
+    'bar=' + (bar ? 'shown' : 'none') + '  sides=' + sides.join(' + ') + '  fmt=' + (fmt && fmt.textContent.trim()) + '  lines=' + rows + '\n' +
+    (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：合并命名空间只列收录条目，漂移可见')
+  if (location.search.indexOf('clean') >= 0) document.getElementById('out').style.display = 'none'
+}, 4500)
+  </script>
+</body>
+</html>

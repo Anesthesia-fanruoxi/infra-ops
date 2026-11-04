@@ -285,7 +285,9 @@ window.EsImportTab = {
     fileTitle() { return (this.sources || []).join('\n') || '未选择' },
     // isArchive 选中的文件里有没有压缩包（决定「包内过滤」行显不显示；按扩展名判断即可）
     isArchive() {
-      return (this.sources || []).some(p => /\.(zip|tar\.gz|tgz)$/i.test(String(p)))
+      // 后缀只看「要不要显示包内过滤」这一件事；真正解压格式由后端嗅探文件头，
+      // 所以 .tar（未压缩）也要算进来，否则 tar 包选不到过滤规则
+      return (this.sources || []).some(p => /\.(zip|tar\.gz|tgz|tar)$/i.test(String(p)))
     },
     // progressFiles 进度抽屉的文件清单（后端随进度下发：压缩包看条目、多选看各文件）
     progressFiles() { return (this.progress && this.progress.files) || [] }

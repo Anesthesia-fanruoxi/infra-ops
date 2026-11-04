@@ -19,7 +19,7 @@
           {
             "comp": "powerjob",
             "role": "boot",
-            "label": "引导节点（MySQL + Server）",
+            "label": "引导节点（首个 server，初始化表结构）",
             "source": "manual"
           }
         ]
@@ -40,7 +40,10 @@
         ]
       }
     ],
-    "masters": null
+    "masters": null,
+    "warnings": [
+      "尚未指定 MySQL 地址：集群部署必须使用已有 MySQL（平台不会自动创建实例）"
+    ]
   },
   "services": [
     {

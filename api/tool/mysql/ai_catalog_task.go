@@ -78,10 +78,12 @@ type CatalogTaskStatus struct {
 
 // catalogTask 单个后台任务的运行时载体；字段都在 registry 的锁下读写。
 type catalogTask struct {
-	status  CatalogTaskStatus
-	force   bool
-	cancel  context.CancelFunc
-	started time.Time
+	status CatalogTaskStatus
+	force  bool
+	// allowSample 在任务启动时定死：开关一次性，任务跑起来之后没有第二处能改它
+	allowSample bool
+	cancel      context.CancelFunc
+	started     time.Time
 }
 
 // catalogTaskRegistry 每连接一个「最近任务」的注册表。
@@ -205,9 +207,10 @@ func (h *Handler) StartCatalogTask(c *gin.Context) {
 			Total:   len(schemas),
 			Schemas: make([]CatalogTaskSchema, 0, len(schemas)),
 		},
-		force:   req.Force,
-		cancel:  cancel,
-		started: time.Now(),
+		force:       req.Force,
+		allowSample: req.AllowSample,
+		cancel:      cancel,
+		started:     time.Now(),
 	}
 	for _, s := range schemas {
 		task.status.Schemas = append(task.status.Schemas, CatalogTaskSchema{Schema: s, State: "pending"})
@@ -287,7 +290,7 @@ func (h *Handler) runCatalogTask(ctx context.Context, conn *model.MySQLConn, cli
 			return
 		}
 
-		st, err := h.buildSchemaCatalog(ctx, conn, client, aiCfg, schema, task.force,
+		st, err := h.buildSchemaCatalog(ctx, conn, client, aiCfg, schema, task.force, task.allowSample,
 			func(ev catalogBatchProgress) { // 批级进度回调：批计数实时可信 + 生成记录逐条追加
 				h.catalogTasks.setFields(task, func(s *CatalogTaskStatus) {
 					s.BatchDone, s.BatchTotal = ev.Done, ev.Total

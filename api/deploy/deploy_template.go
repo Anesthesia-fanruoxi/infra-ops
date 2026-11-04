@@ -33,11 +33,13 @@ type templateReq struct {
 	Name        string          `json:"name" binding:"required"`
 	Description string          `json:"description"`
 	Category    string          `json:"category"`
+	Target      string          `json:"target"` // host（默认）| k8s
 	Script      string          `json:"script" binding:"required"`
 	Variables   json.RawMessage `json:"variables"`
 	Services    json.RawMessage `json:"services"`
 	Requires    json.RawMessage `json:"requires"`
 	Tags        json.RawMessage `json:"tags"`
+	Assets      json.RawMessage `json:"assets"` // 离线资产声明（[{key,version,file_name,remote_dir,desc,fetch_urls}]）
 }
 
 // TplVar 模板变量声明。
@@ -46,6 +48,9 @@ type TplVar struct {
 	Label    string `json:"label"`
 	Default  string `json:"default"`
 	Required bool   `json:"required"`
+	// Type 变量输入形态："mysql"=平台 MySQL 连接选择器（值 = 连接 ID，空 = 手动填写）；
+	// "bool"=开关；空 = 文本。渲染器不消费，仅前后端据此换控件。
+	Type string `json:"type,omitempty"`
 }
 
 // List GET /api/deploy/templates
@@ -69,8 +74,9 @@ func (h *deployTemplateHandler) Create(c *gin.Context) {
 	}
 	t := &model.DeployTemplate{
 		Name: req.Name, Description: req.Description, Category: req.Category,
+		Target: normalizeTarget(req.Target),
 		Script: req.Script, Variables: mustMarshal(vars),
-		Services: req.Services, Requires: req.Requires, Tags: req.Tags,
+		Services: req.Services, Requires: req.Requires, Tags: req.Tags, Assets: req.Assets,
 	}
 	id, err := h.tplRepo.CreateTemplate(t)
 	if err != nil {
@@ -99,11 +105,13 @@ func (h *deployTemplateHandler) Update(c *gin.Context) {
 	existing.Name = req.Name
 	existing.Description = req.Description
 	existing.Category = req.Category
+	existing.Target = normalizeTarget(req.Target)
 	existing.Script = req.Script
 	existing.Variables = mustMarshal(vars)
 	existing.Services = req.Services
 	existing.Requires = req.Requires
 	existing.Tags = req.Tags
+	existing.Assets = req.Assets
 	if err := h.tplRepo.UpdateTemplate(existing); err != nil {
 		resp.ErrHTTP(c, 500, resp.CodeInternal, "更新失败")
 		return
@@ -135,6 +143,10 @@ func (h *deployTemplateHandler) bindAndValidate(c *gin.Context) (*templateReq, [
 	var req templateReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		resp.Fail(c, resp.CodeBadRequest, "参数错误")
+		return nil, nil, false
+	}
+	if req.Target != "" && req.Target != model.DeployTargetHost && req.Target != model.DeployTargetK8s {
+		resp.Fail(c, resp.CodeBadRequest, "target 只能是 host 或 k8s")
 		return nil, nil, false
 	}
 	vars, err := parseVariables(req.Variables)
@@ -237,4 +249,12 @@ func RenderScript(script string, rawVars json.RawMessage, params map[string]stri
 func mustMarshal(v interface{}) json.RawMessage {
 	b, _ := json.Marshal(v)
 	return b
+}
+
+// normalizeTarget 目标规范化：空值按主机部署处理（兼容全部存量模板与旧版前端请求）。
+func normalizeTarget(s string) string {
+	if strings.TrimSpace(s) == model.DeployTargetK8s {
+		return model.DeployTargetK8s
+	}
+	return model.DeployTargetHost
 }

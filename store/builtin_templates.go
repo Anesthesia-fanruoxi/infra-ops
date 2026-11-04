@@ -17,11 +17,13 @@ type builtinTemplate struct {
 	name        string
 	description string
 	category    string            // 功能分类：系统/运行时/容器/镜像仓库/Web·网关/数据库/缓存/消息队列/配置注册中心/搜索引擎/可观测·监控
+	target      string            // 执行目标：空=host（Docker/二进制） | "k8s"=在控制面节点生成 manifest.yaml 并 kubectl apply
 	variables   string            // JSON: [{name,label,default,required}]
 	tags        string            // JSON: ["关系型","时序"...] 类型标签（卡片小徽标，数据库/存储类细分）
 	services    string            // JSON: [{name,url,web}]
 	requires    string            // JSON: [{check,hint}] 前置依赖检查
 	configs     string            // JSON: [{key,label,file,hint,required}] 可被用户覆盖的配置文件
+	needAssets  string            // JSON: [{key,version,file_name,remote_dir,desc,fetch_urls}] 离线资产（平台优先分发，脚本兜底下载）
 	path        string            // builtinFS 内相对脚本路径
 	assets      map[string]string // 资源路径 -> 注入脚本占位符 @@KEY@@ 的内容
 }
@@ -101,29 +103,32 @@ var builtinTemplates = []builtinTemplate{
 	},
 	{
 		name:        "部署 RabbitMQ",
-		description: "docker compose 部署 RabbitMQ（management 版，生成 compose.yml 落盘）：middleware_net 共享网络、可选延迟队列插件（GitHub 官方源下载，多加速地址轮换重试，已存在则跳过）、插件启用状态校验。依赖 Docker。",
+		description: "docker compose 部署 RabbitMQ（management 版，生成 compose.yml 落盘）：middleware_net 共享网络、可选延迟队列插件（优先使用平台本地资产并在部署前分发到目标机，本地缺失时才由目标机现场下载；GitHub 官方源多加速地址轮换重试，已存在则跳过）、插件启用状态校验。依赖 Docker。",
 		category:    "消息队列",
 		requires:    requiresDocker,
 		variables:   `[{"name":"home_dir","label":"服务主目录","default":"/data/rabbitmq","required":true},{"name":"username","label":"管理员用户名","default":"root","required":true},{"name":"password","label":"管理员密码","default":"","required":true},{"name":"amqp_port","label":"AMQP 端口","default":"5672","required":true},{"name":"mgmt_port","label":"管理界面端口","default":"15672","required":true},{"name":"delayed_plugin","label":"安装延迟队列插件(yes/no)","default":"yes","required":true},{"name":"image","label":"镜像","default":"rabbitmq:3.11.15-management","required":true}]`,
-		path:        "builtin/install-rabbitmq.sh",
-		services:    `[{"name":"RabbitMQ 管理","url":"http://{{ip}}:{{mgmt_port}}","web":true}]`,
+		// 默认镜像 3.11.15 → 插件 3.11.1（与套件 assets.go 的版本矩阵同源）。
+		// 资产 key 与套件一致，因此套件里上传过的 .ez 在基础模板里可直接复用。
+		needAssets: `[{"key":"rabbitmq_delayed_message_exchange","version":"3.11.1","file_name":"rabbitmq_delayed_message_exchange-3.11.1.ez","remote_dir":"{{home_dir}}/plugins","desc":"RabbitMQ 延迟队列插件（优先用平台本地文件分发，缺失时目标机现场下载）","fetch_urls":["https://gh-proxy.com/https://github.com/rabbitmq/rabbitmq-delayed-message-exchange/releases/download/3.11.1/rabbitmq_delayed_message_exchange-3.11.1.ez","https://gh.ddlc.top/https://github.com/rabbitmq/rabbitmq-delayed-message-exchange/releases/download/3.11.1/rabbitmq_delayed_message_exchange-3.11.1.ez","https://ghfast.top/https://github.com/rabbitmq/rabbitmq-delayed-message-exchange/releases/download/3.11.1/rabbitmq_delayed_message_exchange-3.11.1.ez","https://github.com/rabbitmq/rabbitmq-delayed-message-exchange/releases/download/3.11.1/rabbitmq_delayed_message_exchange-3.11.1.ez"]}]`,
+		path:       "builtin/install-rabbitmq.sh",
+		services:   `[{"name":"RabbitMQ 管理","url":"http://{{ip}}:{{mgmt_port}}","web":true}]`,
 	},
 	{
 		name:        "部署 Nacos",
-		description: "docker compose 部署 Nacos 单机版（MySQL 存储，生成 compose.yml 落盘）：自动初始化 nacos 数据库与表结构（已初始化则跳过）、middleware_net 网络容器名互连、控制台就绪检查。须先在同一主机执行「部署 MySQL」。",
+		description: "docker compose 部署 Nacos 单机版（MySQL 存储，生成 compose.yml 落盘）：必须指定一个已有的 MySQL（本模板不会创建 MySQL 实例），只需提供连接地址；平台会用该连接的管理员账号自动建库、建应用账号并初始化 nacos 表结构（已初始化则跳过），再由业务账号启动服务，控制台就绪检查。",
 		category:    "配置注册中心",
 		requires:    requiresDocker,
-		variables:   `[{"name":"home_dir","label":"服务主目录","default":"/data/nacos","required":true},{"name":"db_username","label":"数据库用户名","default":"nacos","required":true},{"name":"db_password","label":"数据库密码","default":"","required":true},{"name":"port","label":"控制台端口","default":"8848","required":true},{"name":"grpc_port","label":"gRPC 端口","default":"9848","required":true},{"name":"image","label":"镜像","default":"nacos/nacos-server:v2.1.0","required":true}]`,
+		variables:   `[{"name":"db_conn","label":"MySQL 连接（选平台连接，留空则手动填写地址）","default":"","required":false,"type":"mysql"},{"name":"db_host","label":"MySQL 地址（host[:port]）","default":"","required":true},{"name":"db_port","label":"MySQL 端口（自动带出，默认 3306）","default":"3306","required":true,"type":"hidden"},{"name":"db_admin_user","label":"MySQL 管理员账号（自动建库/建账号用）","default":"root","required":true},{"name":"db_admin_password","label":"MySQL 管理员密码（复用平台连接时自动带出）","default":"","required":false},{"name":"db_username","label":"Nacos 数据库账号","default":"nacos","required":true},{"name":"db_password","label":"Nacos 数据库密码（留空自动生成）","default":"","required":false},{"name":"port","label":"控制台端口","default":"8848","required":true},{"name":"grpc_port","label":"gRPC 端口","default":"9848","required":true},{"name":"image","label":"镜像","default":"nacos/nacos-server:v2.1.0","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/nacos","required":true},{"name":"client_image","label":"MySQL 客户端镜像","default":"mysql:8.0","required":false,"type":"hidden"}]`,
 		path:        "builtin/install-nacos.sh",
 		services:    `[{"name":"Nacos 控制台","url":"http://{{ip}}:{{port}}/nacos/","web":true}]`,
 		assets:      map[string]string{"NACOS_SQL": "builtin/nacos-init.sql"},
 	},
 	{
 		name:        "部署 Elasticsearch",
-		description: "docker compose 部署 Elasticsearch 单机（生成 compose.yml 落盘，开启安全认证、关闭 HTTPS）：数据目录自动授权 uid=1000、Docker 原生健康检查、JVM 内存可调。elastic 密码仅首次初始化数据时生效。依赖 Docker。",
+		description: "docker compose 部署 Elasticsearch 单机（生成 compose.yml 落盘，开启安全认证、关闭 HTTPS）：数据目录自动授权 uid=1000、Docker 原生健康检查、JVM 内存可调。elastic 密码由平台自动生成并写入服务目录（无需填写），重跑沿用同一密码；旧数据没有密码文件时启动后自动对齐。部署完成会在日志里打印当前密码。依赖 Docker。",
 		category:    "数据库",
 		requires:    requiresDocker,
-		variables:   `[{"name":"elastic_password","label":"elastic 密码","default":"","required":true},{"name":"port","label":"端口","default":"9200","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/elasticsearch","required":true},{"name":"java_opts","label":"JVM 内存","default":"-Xms512m -Xmx512m","required":true},{"name":"image","label":"镜像","default":"docker.elastic.co/elasticsearch/elasticsearch:8.11.0","required":true}]`,
+		variables:   `[{"name":"port","label":"端口","default":"9200","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/elasticsearch","required":true},{"name":"java_opts","label":"JVM 内存","default":"-Xms512m -Xmx512m","required":true},{"name":"image","label":"镜像","default":"docker.elastic.co/elasticsearch/elasticsearch:8.11.0","required":true}]`,
 		path:        "builtin/install-elasticsearch.sh",
 		tags:        `["搜索","分析"]`,
 		services:    `[{"name":"Elasticsearch","url":"http://{{ip}}:{{port}}","web":true}]`,
@@ -133,7 +138,7 @@ var builtinTemplates = []builtinTemplate{
 		description: "docker compose 部署 Kibana（生成 compose.yml 落盘）：自动通过 ES API 设置 kibana_system 密码（幂等覆盖）、middleware_net 网络容器名互连、状态接口就绪检查。须先在同一主机执行「部署 Elasticsearch」。",
 		category:    "可视化",
 		requires:    requiresDocker,
-		variables:   `[{"name":"elastic_password","label":"elastic 密码","default":"","required":true},{"name":"kibana_password","label":"kibana_system 密码","default":"","required":true},{"name":"port","label":"端口","default":"5601","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/kibana","required":true},{"name":"image","label":"镜像","default":"docker.elastic.co/kibana/kibana:8.11.0","required":true}]`,
+		variables:   `[{"name":"elastic_password","label":"elastic 密码（见「部署 Elasticsearch」的部署日志）","default":"","required":true},{"name":"kibana_password","label":"kibana_system 密码","default":"","required":true},{"name":"port","label":"端口","default":"5601","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/kibana","required":true},{"name":"image","label":"镜像","default":"docker.elastic.co/kibana/kibana:8.11.0","required":true}]`,
 		path:        "builtin/install-kibana.sh",
 		services:    `[{"name":"Kibana","url":"http://{{ip}}:{{port}}","web":true}]`,
 	},
@@ -221,6 +226,49 @@ var builtinTemplates = []builtinTemplate{
 		variables:   `[{"name":"client_port","label":"客户端端口","default":"2181","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/zookeeper","required":true},{"name":"image","label":"镜像","default":"zookeeper:3.8","required":true}]`,
 		services:    `[{"name":"Zookeeper","url":"zk://{{ip}}:{{client_port}}","web":false}]`,
 		path:        "builtin/install-zookeeper.sh",
+	},
+	{
+		name:        "部署 XXL-JOB 调度中心",
+		description: "docker compose 部署 XXL-JOB 调度中心（生成 compose.yml 落盘）：复用平台已有 MySQL，自动建库建账号并导入官方表结构（幂等；首次初始化时把 admin 登录密码改为填写的值，重跑不会重置）；middleware_net 共享网络、日志目录持久化、端口就绪检查。执行器侧需配置一致的 accessToken。依赖 Docker。",
+		category:    "任务调度",
+		requires:    requiresDocker,
+		variables:   `[{"name":"db_conn","label":"MySQL 连接（选平台连接，留空则手动填写地址）","default":"","required":false,"type":"mysql"},{"name":"db_host","label":"MySQL 地址（host[:port]）","default":"","required":true},{"name":"db_port","label":"MySQL 端口（自动带出，默认 3306）","default":"3306","required":true,"type":"hidden"},{"name":"db_admin_user","label":"MySQL 管理员账号（自动建库/建账号用）","default":"root","required":true},{"name":"db_admin_password","label":"MySQL 管理员密码（复用平台连接时自动带出）","default":"","required":false},{"name":"db_username","label":"数据库账号","default":"xxljob","required":true},{"name":"db_password","label":"数据库密码（留空自动生成）","default":"","required":false},{"name":"admin_password","label":"控制台 admin 登录密码","default":"","required":true},{"name":"access_token","label":"执行器通信 accessToken（可空）","default":"","required":false},{"name":"port","label":"控制台端口","default":"8080","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/xxl-job","required":true},{"name":"image","label":"镜像","default":"xuxueli/xxl-job-admin:latest","required":true},{"name":"client_image","label":"MySQL 客户端镜像","default":"mysql:8.0","required":false,"type":"hidden"}]`,
+		path:        "builtin/install-xxljob.sh",
+		assets:      map[string]string{"XXLJOB_SQL": "builtin/xxljob-schema.sql"},
+		tags:        `["任务调度"]`,
+		services:    `[{"name":"XXL-JOB 控制台","url":"http://{{ip}}:{{port}}/xxl-job-admin","web":true}]`,
+	},
+	{
+		name:        "部署 Apollo 配置中心（Config + Admin）",
+		description: "docker compose 一次部署 Apollo 的 ConfigService 与 AdminService（生成一份 compose.yml 落盘，两个服务同网络互连，不需要手填 Config 地址）：复用平台已有 MySQL，自动建 ApolloConfigDB、建应用账号并导入官方表结构（幂等）；Config 内置 Eureka 供 Admin 注册；显式指定对外注册地址，规避容器内网 IP 注册问题；两个服务的日志目录分别持久化。依赖 Docker。",
+		category:    "配置注册中心",
+		requires:    requiresDocker,
+		variables:   `[{"name":"db_conn","label":"MySQL 连接（选平台连接，留空则手动填写地址）","default":"","required":false,"type":"mysql"},{"name":"db_host","label":"MySQL 地址（host[:port]）","default":"","required":true},{"name":"db_port","label":"MySQL 端口（自动带出，默认 3306）","default":"3306","required":true,"type":"hidden"},{"name":"db_admin_user","label":"MySQL 管理员账号（自动建库/建账号用）","default":"root","required":true},{"name":"db_admin_password","label":"MySQL 管理员密码（复用平台连接时自动带出）","default":"","required":false},{"name":"db_username","label":"数据库账号","default":"apollo","required":true},{"name":"db_password","label":"数据库密码（留空自动生成）","default":"","required":false},{"name":"config_port","label":"ConfigService 端口","default":"8080","required":true},{"name":"admin_port","label":"AdminService 端口","default":"8090","required":true},{"name":"image_config","label":"ConfigService 镜像","default":"apolloconfig/apollo-configservice:latest","required":true},{"name":"image_admin","label":"AdminService 镜像","default":"apolloconfig/apollo-adminservice:latest","required":true},{"name":"java_opts","label":"JVM 参数（两个服务共用）","default":"-Xms1024m -Xmx1024m","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/apollo","required":true},{"name":"client_image","label":"MySQL 客户端镜像","default":"mysql:8.0","required":false,"type":"hidden"}]`,
+		path:        "builtin/install-apollo.sh",
+		assets:      map[string]string{"APOLLO_SQL": "builtin/apollo-configdb.sql"},
+		tags:        `["配置中心"]`,
+		services:    `[{"name":"Apollo ConfigService","url":"http://{{ip}}:{{config_port}}","web":true},{"name":"Apollo AdminService","url":"http://{{ip}}:{{admin_port}}","web":false}]`,
+	},
+	{
+		name:        "部署 Eureka 注册中心",
+		description: "docker compose 部署 Eureka Server 单机 standalone（使用镜像自带 dev profile：不向自己注册、不拉注册表，生成 compose.yml 落盘）：middleware_net 共享网络、注册接口就绪检查。镜像配置中 eureka.environment 引用了必填变量 ENVIRONMENT，脚本已固定注入 dev；缺失时上下文初始化会失败并被吞掉，进程看似启动成功但控制台首页与注册接口全部 500。镜像默认 latest，仓库无该标签时请在第三步改成具体版本号。依赖 Docker。",
+		category:    "配置注册中心",
+		requires:    requiresDocker,
+		variables:   `[{"name":"port","label":"服务端口","default":"8761","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/eureka","required":true},{"name":"image","label":"镜像","default":"steeltoeoss/eureka-server:latest","required":true}]`,
+		path:        "builtin/install-eureka.sh",
+		tags:        `["注册中心"]`,
+		services:    `[{"name":"Eureka 控制台","url":"http://{{ip}}:{{port}}","web":true}]`,
+	},
+	{
+		name:        "部署 Seata Server",
+		description: "docker compose 部署 Seata 分布式事务 Server（生成 application.yml 与 compose.yml 落盘）：注册中心二选一——Eureka（部署前自动探活）或 Nacos（含命名空间 / 账号，Nacos 2.x 会额外探测 gRPC 端口）；存储默认 MySQL（自动建 seata 库建账号并导入官方表结构，幂等），也可切成 file 零依赖模式；控制台账号密码可改，事务端口与控制台端口就绪检查。依赖 Docker。",
+		category:    "分布式事务",
+		requires:    requiresDocker,
+		variables:   `[{"name":"registry_type","label":"注册中心类型","default":"eureka","required":true,"type":"select","options":[{"value":"eureka","label":"Eureka"},{"value":"nacos","label":"Nacos"}]},{"name":"eureka_url","label":"Eureka 地址（选 eureka 时填，如 http://ip:8761）","default":"","required":false},{"name":"nacos_addr","label":"Nacos 地址（选 nacos 时填，如 ip:8848）","default":"","required":false},{"name":"nacos_namespace","label":"Nacos 命名空间（可空，默认 public）","default":"","required":false},{"name":"nacos_username","label":"Nacos 用户名","default":"nacos","required":false},{"name":"nacos_password","label":"Nacos 密码","default":"nacos","required":false},{"name":"store_mode","label":"存储模式","default":"db","required":true,"type":"select","options":[{"value":"db","label":"db（MySQL，自动建库建表）"},{"value":"file","label":"file（本地文件，零依赖）"}]},{"name":"db_conn","label":"MySQL 连接（选平台连接，留空则手动填写地址）","default":"","required":false,"type":"mysql"},{"name":"db_host","label":"MySQL 地址（host[:port]，store_mode=db 时必填）","default":"","required":false},{"name":"db_port","label":"MySQL 端口（自动带出，默认 3306）","default":"3306","required":true,"type":"hidden"},{"name":"db_admin_user","label":"MySQL 管理员账号","default":"root","required":false},{"name":"db_admin_password","label":"MySQL 管理员密码（复用平台连接时自动带出）","default":"","required":false},{"name":"db_username","label":"数据库账号","default":"seata","required":false},{"name":"db_password","label":"数据库密码（留空自动生成）","default":"","required":false},{"name":"console_user","label":"控制台用户名","default":"seata","required":true},{"name":"console_password","label":"控制台密码","default":"seata","required":true},{"name":"port","label":"事务服务端口","default":"8091","required":true},{"name":"console_port","label":"控制台端口","default":"7091","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/seata","required":true},{"name":"java_opts","label":"JVM 参数","default":"-Xms1024m -Xmx1024m","required":true},{"name":"image","label":"镜像","default":"apache/seata-server:latest","required":true},{"name":"client_image","label":"MySQL 客户端镜像","default":"mysql:8.0","required":false,"type":"hidden"}]`,
+		path:        "builtin/install-seata.sh",
+		assets:      map[string]string{"SEATA_SQL": "builtin/seata-schema.sql"},
+		tags:        `["分布式事务"]`,
+		services:    `[{"name":"Seata 控制台","url":"http://{{ip}}:{{console_port}}","web":true}]`,
 	},
 	{
 		name:        "部署 DragonflyDB",
@@ -317,6 +365,90 @@ var builtinTemplates = []builtinTemplate{
 		services:    `[{"name":"Certd 控制台","url":"http://{{ip}}:{{port}}","web":true}]`,
 		path:        "builtin/install-certd.sh",
 	},
+
+	// ===== K8s（target=k8s）：在控制面节点生成 manifest.yaml 并 kubectl apply =====
+	// 与主机模板共用同一套渲染/配置覆盖/前置检查/日志链路，差别只在脚本产物。
+	{
+		name:        "K8s · 安装客户端",
+		description: "在控制面节点安装 kubectl（官方源优先、阿里云镜像兜底），自动探测 /etc/kubernetes/admin.conf 或 ~/.kube/config 并复制到 ~/.kube/config，后续 kubectl 免指定 kubeconfig。已安装且主次版本一致则跳过。",
+		category:    "工具",
+		target:      "k8s",
+		variables:   `[{"name":"version","label":"kubectl 版本（留空=自动探测集群版本）","default":"","required":false},{"name":"install_dir","label":"安装目录","default":"/usr/local/bin","required":true},{"name":"kubeconfig","label":"kubeconfig 路径（留空=自动探测）","default":"","required":false}]`,
+		path:        "builtin/install-k8s-client.sh",
+	},
+	{
+		name:        "K8s · 集群体检",
+		description: "只读检查集群是否具备装中间件的条件：版本、节点与可分配资源、StorageClass（没有默认 SC 时 PVC 会永久 Pending）、IngressClass、CNI、已占用的 NodePort。装任何 K8s 模板前先跑一次。",
+		category:    "工具",
+		target:      "k8s",
+		variables:   `[]`,
+		path:        "builtin/install-k8s-check.sh",
+	},
+	{
+		name:        "K8s · 准备命名空间",
+		description: "创建命名空间（幂等）并在指定根目录下建好同名目录；填写镜像仓库地址与账号后自动创建 imagePullSecret 并挂到 default ServiceAccount，避免私有仓库镜像 ImagePullBackOff。",
+		category:    "工具",
+		target:      "k8s",
+		variables:   `[{"name":"namespace","label":"命名空间","default":"middleware","required":true},{"name":"root_dir","label":"保存根目录（留空=不建目录）","default":"/data/k8s-apps","required":false},{"name":"registry_server","label":"镜像仓库地址（留空=跳过）","default":"","required":false},{"name":"registry_username","label":"仓库账号","default":"","required":false},{"name":"registry_password","label":"仓库密码","default":"","required":false}]`,
+		path:        "builtin/install-k8s-namespace.sh",
+	},
+	{
+		name:        "K8s · 部署 Redis",
+		description: "在 K8s 集群部署 Redis（StatefulSet）：清单按「根目录/命名空间/应用名」落盘到控制面，密码走 Secret 不写进 manifest，redis.conf 走 ConfigMap（可整段覆盖），PVC 持久化。访问入口两档：expose=yes 走 NodePort（端口留空则由集群自动分配，避免与已占用端口冲突）；expose=no 只给 ClusterIP，仅集群内可达。apply 幂等，改镜像或配置重跑即滚动更新。",
+		category:    "数据库",
+		target:      "k8s",
+		requires:    `[{"check":"command -v kubectl >/dev/null 2>&1","hint":"此模板须在 K8s 控制面节点执行，请先执行「K8s · 安装客户端」模板"},{"check":"kubectl get storageclass -o name 2>/dev/null | grep -q .","hint":"集群没有 StorageClass，StatefulSet 的 PVC 会一直 Pending；请先配置存储或执行「K8s · 集群体检」确认"}]`,
+		variables:   `[{"name":"root_dir","label":"保存根目录","default":"/data/k8s-apps","required":true},{"name":"namespace","label":"命名空间","default":"middleware","required":true},{"name":"app_name","label":"应用名（决定资源名与目录名）","default":"redis","required":true},{"name":"image","label":"镜像","default":"redis:7.2","required":true},{"name":"password","label":"访问密码","default":"","required":true},{"name":"expose","label":"对外暴露 yes=NodePort / no=仅集群内","default":"yes","required":true},{"name":"node_port","label":"NodePort（留空=集群自动分配，不占固定端口）","default":"","required":false},{"name":"storage","label":"数据盘大小","default":"10Gi","required":true},{"name":"storage_class","label":"StorageClass（留空=集群默认）","default":"","required":false},{"name":"req_cpu","label":"CPU 请求","default":"100m","required":true},{"name":"req_mem","label":"内存请求","default":"256Mi","required":true},{"name":"limit_mem","label":"内存上限","default":"1Gi","required":true}]`,
+		tags:        `["缓存"]`,
+		services:    `[{"name":"Redis (K8s)","url":"redis://{{ip}}:{{node_port}}","web":false}]`,
+		configs:     `[{"key":"redis_conf","label":"配置文件 redis.conf","file":"{{root_dir}}/{{namespace}}/{{app_name}}/configs/redis.conf","hint":"默认开启 AOF 与常规快照策略；粘贴完整 redis.conf 将整段覆盖。密码由 Secret 注入，请不要写进配置文件","required":false}]`,
+		path:        "builtin/install-k8s-redis.sh",
+	},
+	{
+		name:        "K8s · 部署 MySQL",
+		description: "在 K8s 集群部署 MySQL（StatefulSet）：my.cnf 挂到 /etc/mysql/conf.d 与镜像默认配置叠加（可整段覆盖），root 密码走 Secret，MYSQL_ROOT_HOST=% 允许集群内任意 Pod 连接。访问入口两档：expose=yes 走 NodePort（端口留空则集群自动分配）；expose=no 只给 ClusterIP。",
+		category:    "数据库",
+		target:      "k8s",
+		requires:    `[{"check":"command -v kubectl >/dev/null 2>&1","hint":"此模板须在 K8s 控制面节点执行，请先执行「K8s · 安装客户端」模板"},{"check":"kubectl get storageclass -o name 2>/dev/null | grep -q .","hint":"集群没有 StorageClass，StatefulSet 的 PVC 会一直 Pending；请先配置存储或执行「K8s · 集群体检」确认"}]`,
+		variables:   `[{"name":"root_dir","label":"保存根目录","default":"/data/k8s-apps","required":true},{"name":"namespace","label":"命名空间","default":"middleware","required":true},{"name":"app_name","label":"应用名（决定资源名与目录名）","default":"mysql","required":true},{"name":"image","label":"镜像","default":"mysql:8.0","required":true},{"name":"root_password","label":"root 密码（仅首次初始化生效）","default":"","required":true},{"name":"buffer_pool","label":"innodb_buffer_pool_size","default":"512M","required":true},{"name":"expose","label":"对外暴露 yes=NodePort / no=仅集群内","default":"yes","required":true},{"name":"node_port","label":"NodePort（留空=集群自动分配，不占固定端口）","default":"","required":false},{"name":"storage","label":"数据盘大小","default":"20Gi","required":true},{"name":"storage_class","label":"StorageClass（留空=集群默认）","default":"","required":false},{"name":"req_cpu","label":"CPU 请求","default":"500m","required":true},{"name":"req_mem","label":"内存请求","default":"1Gi","required":true},{"name":"limit_mem","label":"内存上限","default":"2Gi","required":true}]`,
+		tags:        `["关系型"]`,
+		services:    `[{"name":"MySQL (K8s)","url":"mysql://{{ip}}:{{node_port}}","web":false}]`,
+		configs:     `[{"key":"my_cnf","label":"配置文件 my.cnf","file":"{{root_dir}}/{{namespace}}/{{app_name}}/configs/my.cnf","hint":"默认 utf8mb4 / +8 时区 / 关闭 binlog；粘贴完整 my.cnf 将整段覆盖。root 密码由 Secret 注入，不要写进配置文件","required":false}]`,
+		path:        "builtin/install-k8s-mysql.sh",
+	},
+	{
+		name:        "K8s · 部署 PostgreSQL",
+		description: "在 K8s 集群部署 PostgreSQL（StatefulSet）：PGDATA 指向数据盘子目录（避免挂载点 lost+found 导致 initdb 失败），账号/库名/密码走变量与 Secret，max_connections 与 shared_buffers 可调。访问入口两档：expose=yes 走 NodePort（端口留空则集群自动分配）；expose=no 只给 ClusterIP。",
+		category:    "数据库",
+		target:      "k8s",
+		requires:    `[{"check":"command -v kubectl >/dev/null 2>&1","hint":"此模板须在 K8s 控制面节点执行，请先执行「K8s · 安装客户端」模板"},{"check":"kubectl get storageclass -o name 2>/dev/null | grep -q .","hint":"集群没有 StorageClass，StatefulSet 的 PVC 会一直 Pending；请先配置存储或执行「K8s · 集群体检」确认"}]`,
+		variables:   `[{"name":"root_dir","label":"保存根目录","default":"/data/k8s-apps","required":true},{"name":"namespace","label":"命名空间","default":"middleware","required":true},{"name":"app_name","label":"应用名（决定资源名与目录名）","default":"postgres","required":true},{"name":"image","label":"镜像","default":"postgres:16","required":true},{"name":"postgres_user","label":"数据库账号","default":"postgres","required":true},{"name":"postgres_password","label":"数据库密码（仅首次初始化生效）","default":"","required":true},{"name":"postgres_db","label":"初始数据库名","default":"postgres","required":true},{"name":"max_conn","label":"max_connections","default":"200","required":true},{"name":"shared_buffers","label":"shared_buffers","default":"256MB","required":true},{"name":"expose","label":"对外暴露 yes=NodePort / no=仅集群内","default":"yes","required":true},{"name":"node_port","label":"NodePort（留空=集群自动分配，不占固定端口）","default":"","required":false},{"name":"storage","label":"数据盘大小","default":"20Gi","required":true},{"name":"storage_class","label":"StorageClass（留空=集群默认）","default":"","required":false},{"name":"req_cpu","label":"CPU 请求","default":"500m","required":true},{"name":"req_mem","label":"内存请求","default":"1Gi","required":true},{"name":"limit_mem","label":"内存上限","default":"2Gi","required":true}]`,
+		tags:        `["关系型"]`,
+		services:    `[{"name":"PostgreSQL (K8s)","url":"postgres://{{ip}}:{{node_port}}","web":false}]`,
+		path:        "builtin/install-k8s-postgres.sh",
+	},
+	{
+		name:        "K8s · 部署 MinIO",
+		description: "在 K8s 集群部署 MinIO（StatefulSet）：9000 对象存储 API + 9001 控制台，账号密码走 Secret，数据盘持久化。访问入口两档：expose=yes 时 API 走 NodePort（端口留空则集群自动分配），控制台端口始终由集群分配；expose=no 只给 ClusterIP。两个实际端口都写进部署目录的 endpoint.txt。",
+		category:    "对象存储",
+		target:      "k8s",
+		requires:    `[{"check":"command -v kubectl >/dev/null 2>&1","hint":"此模板须在 K8s 控制面节点执行，请先执行「K8s · 安装客户端」模板"},{"check":"kubectl get storageclass -o name 2>/dev/null | grep -q .","hint":"集群没有 StorageClass，StatefulSet 的 PVC 会一直 Pending；请先配置存储或执行「K8s · 集群体检」确认"}]`,
+		variables:   `[{"name":"root_dir","label":"保存根目录","default":"/data/k8s-apps","required":true},{"name":"namespace","label":"命名空间","default":"middleware","required":true},{"name":"app_name","label":"应用名（决定资源名与目录名）","default":"minio","required":true},{"name":"image","label":"镜像","default":"minio/minio:latest","required":true},{"name":"root_user","label":"访问账号（至少 3 位）","default":"admin","required":true},{"name":"root_password","label":"访问密码（至少 8 位）","default":"","required":true},{"name":"expose","label":"对外暴露 yes=NodePort / no=仅集群内","default":"yes","required":true},{"name":"node_port","label":"API NodePort（留空=集群自动分配）","default":"","required":false},{"name":"storage","label":"数据盘大小","default":"50Gi","required":true},{"name":"storage_class","label":"StorageClass（留空=集群默认）","default":"","required":false},{"name":"req_cpu","label":"CPU 请求","default":"200m","required":true},{"name":"req_mem","label":"内存请求","default":"512Mi","required":true},{"name":"limit_mem","label":"内存上限","default":"2Gi","required":true}]`,
+		tags:        `["对象存储"]`,
+		services:    `[{"name":"MinIO S3 (K8s)","url":"http://{{ip}}:{{node_port}}","web":false}]`,
+		path:        "builtin/install-k8s-minio.sh",
+	},
+	{
+		name:        "K8s · 部署 RabbitMQ",
+		description: "在 K8s 集群部署 RabbitMQ（management 版 StatefulSet）：5672 AMQP + 15672 管理台，rabbitmq.conf 走 ConfigMap 可整段覆盖，管理员账号走 Secret，fsGroup 999 保证数据盘可写。访问入口两档：expose=yes 时 AMQP 走 NodePort（端口留空则集群自动分配），管理台端口始终由集群分配；expose=no 只给 ClusterIP。延迟队列插件需另存副本后在 initContainer 里装。",
+		category:    "消息队列",
+		target:      "k8s",
+		requires:    `[{"check":"command -v kubectl >/dev/null 2>&1","hint":"此模板须在 K8s 控制面节点执行，请先执行「K8s · 安装客户端」模板"},{"check":"kubectl get storageclass -o name 2>/dev/null | grep -q .","hint":"集群没有 StorageClass，StatefulSet 的 PVC 会一直 Pending；请先配置存储或执行「K8s · 集群体检」确认"}]`,
+		variables:   `[{"name":"root_dir","label":"保存根目录","default":"/data/k8s-apps","required":true},{"name":"namespace","label":"命名空间","default":"middleware","required":true},{"name":"app_name","label":"应用名（决定资源名与目录名）","default":"rabbitmq","required":true},{"name":"image","label":"镜像","default":"rabbitmq:3.11-management","required":true},{"name":"username","label":"管理员用户名","default":"root","required":true},{"name":"password","label":"管理员密码（仅首次初始化生效）","default":"","required":true},{"name":"expose","label":"对外暴露 yes=NodePort / no=仅集群内","default":"yes","required":true},{"name":"node_port","label":"AMQP NodePort（留空=集群自动分配）","default":"","required":false},{"name":"storage","label":"数据盘大小","default":"10Gi","required":true},{"name":"storage_class","label":"StorageClass（留空=集群默认）","default":"","required":false},{"name":"req_cpu","label":"CPU 请求","default":"200m","required":true},{"name":"req_mem","label":"内存请求","default":"512Mi","required":true},{"name":"limit_mem","label":"内存上限","default":"1Gi","required":true}]`,
+		services:    `[{"name":"RabbitMQ AMQP (K8s)","url":"amqp://{{ip}}:{{node_port}}","web":false}]`,
+		configs:     `[{"key":"rabbitmq_conf","label":"配置文件 rabbitmq.conf","file":"{{root_dir}}/{{namespace}}/{{app_name}}/configs/rabbitmq.conf","hint":"挂到 /etc/rabbitmq/conf.d/10-defaults.conf；粘贴完整 rabbitmq.conf 将整段覆盖","required":false}]`,
+		path:        "builtin/install-k8s-rabbitmq.sh",
+	},
 }
 
 // loadBuiltinScript 读取模板脚本并注入其引用的资源占位符。
@@ -398,12 +530,22 @@ func seedBuiltinTemplates(db *sql.DB) error {
 		if tags == "" {
 			tags = "[]"
 		}
+		// assets 同样落 '[]'：前端按数组长度判断「该模板是否需要离线资产」
+		assets := t.needAssets
+		if assets == "" {
+			assets = "[]"
+		}
+		// target 空值落 'host'：存量内置模板全部是主机部署，显式写入以与列默认值保持一致
+		target := t.target
+		if target == "" {
+			target = "host"
+		}
 		if exists > 0 {
-			var curScript, curVars, curServices, curRequires, curConfigs, curCat, curTags string
-			if err := db.QueryRow(`SELECT script, variables, services, requires, configs, category, tags FROM deploy_templates WHERE name=? AND is_builtin=1`, t.name).Scan(&curScript, &curVars, &curServices, &curRequires, &curConfigs, &curCat, &curTags); err == nil && (curScript != script || curVars != t.variables || curServices != services || curRequires != requires || curConfigs != configs || curCat != t.category || curTags != tags) {
+			var curScript, curVars, curServices, curRequires, curConfigs, curCat, curTarget, curTags, curAssets string
+			if err := db.QueryRow(`SELECT script, variables, services, requires, configs, category, target, tags, assets FROM deploy_templates WHERE name=? AND is_builtin=1`, t.name).Scan(&curScript, &curVars, &curServices, &curRequires, &curConfigs, &curCat, &curTarget, &curTags, &curAssets); err == nil && (curScript != script || curVars != t.variables || curServices != services || curRequires != requires || curConfigs != configs || curCat != t.category || curTarget != target || curTags != tags || curAssets != assets) {
 				if _, err := db.Exec(
-					`UPDATE deploy_templates SET description=?, script=?, variables=?, services=?, requires=?, configs=?, category=?, tags=?, updated_at=datetime('now','localtime') WHERE name=? AND is_builtin=1`,
-					t.description, script, t.variables, services, requires, configs, t.category, tags, t.name,
+					`UPDATE deploy_templates SET description=?, script=?, variables=?, services=?, requires=?, configs=?, category=?, target=?, tags=?, assets=?, updated_at=datetime('now','localtime') WHERE name=? AND is_builtin=1`,
+					t.description, script, t.variables, services, requires, configs, t.category, target, tags, assets, t.name,
 				); err != nil {
 					return err
 				}
@@ -411,8 +553,8 @@ func seedBuiltinTemplates(db *sql.DB) error {
 			continue
 		}
 		_, err := db.Exec(
-			`INSERT INTO deploy_templates(name, description, script, variables, services, requires, configs, category, tags, is_builtin) VALUES(?,?,?,?,?,?,?,?,?,1)`,
-			t.name, t.description, script, t.variables, services, requires, configs, t.category, tags,
+			`INSERT INTO deploy_templates(name, description, script, variables, services, requires, configs, category, target, tags, assets, is_builtin) VALUES(?,?,?,?,?,?,?,?,?,?,?,1)`,
+			t.name, t.description, script, t.variables, services, requires, configs, t.category, target, tags, assets,
 		)
 		if err != nil && err != sql.ErrNoRows {
 			return err

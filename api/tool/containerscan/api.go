@@ -120,12 +120,16 @@ func (h *Handler) ScanDetail(c *gin.Context) {
 }
 
 // DeleteScan DELETE /api/containerscan/scan/:id
+//
+// 一次删除三样：扫描摘要、漏洞明细、AI 报告（后者是摘要表里的一列）——
+// 报告没有独立文件，不留孤儿。内存里的分析状态一并清掉。
 func (h *Handler) DeleteScan(c *gin.Context) {
 	id := shared.ParseID(c)
 	if err := h.d.Scans.Delete(id); err != nil {
 		resp.Fail(c, resp.CodeInternal, "删除扫描记录失败："+err.Error())
 		return
 	}
+	h.aiForget(id)
 	resp.OK(c, nil)
 }
 

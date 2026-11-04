@@ -20,16 +20,20 @@ window.DeployPage = {
   </section>
 
   <!-- 新建任务：三步引导弹框 -->
-  <el-dialog v-model="wizardVisible" title="新建部署任务" width="960px" top="5vh" class="deploy-wizard-dialog" :close-on-click-modal="false" @closed="resetWizard">
+  <el-dialog v-model="wizardVisible" title="新建部署任务" width="85%" top="15vh" class="deploy-wizard-dialog" :close-on-click-modal="false" @closed="resetWizard">
     <el-steps :active="step - 1" finish-status="success" align-center style="margin-bottom:20px">
       <el-step title="选择模板" />
-      <el-step title="选择主机" />
+      <el-step :title="isK8sTarget ? '选择控制面' : '选择主机'" />
       <el-step title="自定义变量" />
     </el-steps>
 
     <!-- Step 1: 选模板（分类 + 搜索 + 卡片） -->
-    <div v-show="step===1" class="deploy-tpl-step" v-loading="tplLoading">
+    <div v-show="step===1" class="deploy-tpl-step deploy-step-pane" v-loading="tplLoading">
       <div class="deploy-tpl-toolbar">
+        <div class="deploy-tpl-target">
+          <button type="button" class="tpl-filter-tab" :class="{active: tplTarget==='host'}" @click="switchTarget('host')">主机部署</button>
+          <button type="button" class="tpl-filter-tab" :class="{active: tplTarget==='k8s'}" @click="switchTarget('k8s')">K8s 部署</button>
+        </div>
         <div class="deploy-tpl-cats">
           <button type="button" class="tpl-filter-tab" :class="{active: tplCat==='全部'}" @click="tplCat='全部'">全部</button>
           <button type="button" v-for="c in tplCategories" :key="c" class="tpl-filter-tab" :class="{active: tplCat===c}" @click="tplCat=c">{{c}}</button>
@@ -40,6 +44,7 @@ window.DeployPage = {
         <button type="button" v-for="t in filteredTemplates" :key="t.id" class="deploy-tpl-card" :class="{'deploy-tpl-card--sel': selectedTemplateId===t.id}" @click="selectTemplate(t)">
           <div class="deploy-tpl-card-head">
             <strong class="deploy-tpl-card-name" :title="t.name">{{t.name}}</strong>
+            <span v-if="t.target==='k8s'" class="tpl-badge k8s" title="在 K8s 控制面生成清单并 apply">K8s</span>
             <span class="tpl-badge cat">{{t.category || '未分类'}}</span>
           </div>
           <div class="deploy-tpl-card-desc">{{t.description || '暂无描述'}}</div>
@@ -54,35 +59,26 @@ window.DeployPage = {
       <div v-if="!tplLoading && !filteredTemplates.length" class="deploy-placeholder">无匹配模板，试试换个分类或关键词</div>
       <div v-if="selectedTemplate" class="deploy-tpl-picked">
         已选：<b>{{selectedTemplate.name}}</b>
-        <span class="faint" v-if="(selectedTemplate.variables||[]).length"> · {{selectedTemplate.variables.length}} 个变量可在第三步填写</span>
+        <span class="faint" v-if="tplVisibleVars.length"> · {{tplVisibleVars.length}} 个变量可在第三步填写</span>
       </div>
     </div>
 
     <!-- Step 2: 勾选主机 -->
-    <div v-show="step===2">
-      <!-- 镜像源：直连拉取 / hub 镜像主机（须已部署 Docker Registry） -->
-      <div class="deploy-hub-bar">
-        <span class="deploy-hub-label">镜像源</span>
-        <el-radio-group v-model="hubMode" size="small" @change="onHubModeChange">
-          <el-radio-button label="direct">直连拉取</el-radio-button>
-          <el-radio-button label="hub">hub 镜像主机</el-radio-button>
-        </el-radio-group>
-        <template v-if="hubMode==='hub'">
-          <el-select v-model="hubHostId" size="small" style="width:300px" :loading="registriesLoading" placeholder="选择已部署 Docker Registry 的主机" :teleported="false">
-            <el-option v-for="r in onlineRegistries" :key="r.host_id" :value="r.host_id" :label="hubLabel(r)" />
-          </el-select>
-          <el-checkbox v-model="hubAutoInsecure" size="small">自动配置目标机 insecure-registries（会重启其 Docker）</el-checkbox>
-          <span class="deploy-var-hint">镜像先在 hub 预热（pull→tag→push，失败即中止），目标机改从 hub 拉取</span>
-        </template>
-        <span class="deploy-var-hint" v-else>按模板镜像变量直接从源仓库拉取</span>
+    <div v-show="step===2" class="deploy-step-pane">
+      <!-- K8s：执行入口是控制面节点，镜像由集群自行拉取，不走 docker hub 中转 -->
+      <div v-if="isK8sTarget" class="deploy-k8s-tip">
+        <b>K8s 目标</b>：选一台<b>控制面节点</b>作为执行入口。脚本会在该节点生成 <code>manifest.yaml</code> 并 <code>kubectl apply</code>，
+        清单落在「根目录 / 命名空间 / 应用名」下。该节点需已安装 kubectl 并能访问集群。
       </div>
-      <div v-if="hubMode==='hub' && registriesLoaded && !onlineRegistries.length" class="deploy-hub-empty">
-        没有可用的 hub：请先对目标机执行「安装 Docker Registry」模板部署镜像仓库，并保持主机在线
-      </div>
+      <!-- 镜像由各目标机自行拉取：平台不做镜像中转/预热，拉不到由目标机的网络与登录态决定 -->
       <div class="deploy-host-toolbar">
         <el-input v-model="hostFilter" placeholder="搜索主机名 / IP / 标签" clearable size="small" style="width:220px" />
         <el-select v-model="hostSort.field" size="small" style="width:100px" :teleported="false"><el-option label="按主机名" value="name" /><el-option label="按 IP" value="ip" /></el-select>
         <el-button size="small" @click="toggleHostSortOrder">{{hostSort.order==='asc' ? '↑ 升序' : '↓ 降序'}}</el-button>
+        <el-select v-model="hostTagFilter" multiple collapse-tags collapse-tags-tooltip clearable size="small"
+          style="width:170px" :teleported="false" placeholder="按标签过滤" no-data-text="当前列表没有标签">
+          <el-option v-for="t in hostTags" :key="t" :label="t" :value="t" />
+        </el-select>
         <el-button size="small" @click="toggleSelectAll">{{ selectedHosts.length === filteredHosts.length ? '取消全选' : '全选' }}</el-button>
         <span class="deploy-sel-count">已选 {{selectedHosts.length}} 台</span>
       </div>
@@ -99,7 +95,30 @@ window.DeployPage = {
     </div>
 
     <!-- Step 3: 逐台变量 + 自定义配置 -->
-    <div v-show="step===3">
+    <div v-show="step===3" class="deploy-step-pane deploy-step-pane--vars">
+      <!-- 离线资产（模板声明）：优先用平台本地文件，部署前 SFTP 分发到目标机；缺失才由目标机现场下载 -->
+      <div v-if="tplAssets.length" class="deploy-assets">
+        <div class="deploy-assets-head">
+          <span class="deploy-host-vars-title">离线资产
+            <span class="deploy-var-hint">平台本地有文件就部署时分发，目标机不必自行下载；缺失时才现场下载</span>
+          </span>
+          <el-button size="small" :loading="assetCheckBusy" @click="checkAssets">重新检测</el-button>
+        </div>
+        <div v-for="a in assetCheck" :key="a.key + '-' + a.version" class="deploy-asset" :class="a.satisfied ? 'is-ok' : 'is-miss'">
+          <div class="deploy-asset-main">
+            <span class="mono deploy-asset-name">{{a.file_name}}</span>
+            <span class="deploy-asset-desc">{{a.desc}}</span>
+          </div>
+          <span class="deploy-asset-state">{{a.satisfied ? '已就绪 · 部署时分发' : '未就绪 · 目标机将现场下载'}}</span>
+          <div class="deploy-asset-ops">
+            <el-button size="small" @click="pickAssetFile(a)">上传本地文件</el-button>
+            <el-button size="small" :loading="assetCheckBusy" @click="fetchAsset(a)">下载到平台</el-button>
+          </div>
+        </div>
+        <div v-if="!assetCheck.length" class="deploy-asset-hint">{{ assetCheckBusy ? '正在检测本地资产…' : '暂无检测结果' }}</div>
+        <input ref="assetFile" type="file" style="display:none" @change="onAssetFile" />
+      </div>
+
       <!-- 任务级自定义配置：留空则使用脚本默认配置；提供内容则整体覆盖对应配置文件 -->
       <div v-if="selectedConfigs.length" class="deploy-cfgs-task">
         <div class="deploy-host-vars-head">
@@ -130,9 +149,18 @@ window.DeployPage = {
               <el-button size="small" text type="primary" @click="resetHostParams(h.id)">重置本机</el-button>
             </div>
             <div class="deploy-host-var-fields">
-              <div class="deploy-host-var-field" v-for="v in selectedTemplate.variables" :key="v.name">
+              <div class="deploy-host-var-field" v-for="v in tplVisibleVars" :key="v.name">
                 <label :title="v.name">{{v.label || v.name}}<b v-if="v.required">*</b></label>
-                <el-input size="small" :model-value="hostParamValue(h.id, v)" @input="val => onHostParamInput(h.id, v, val)" :placeholder="v.default || '继承默认'" />
+                <!-- 平台 MySQL 连接（type=mysql）：统一组件只选连接 ID，地址/端口/账号/密码
+                     由后端在渲染期按连接展开，前端不落任何派生值。 -->
+                <mysql-conn-select v-if="v.type==='mysql'" :model-value="hostMySQLPick(h)" :conns="mysqlConns" :loading="mysqlConnsLoading" @change="val => onHostMySQLPick(h, v, val)" />
+                <el-input v-else-if="hostMySQLConn(h) && mysqlDerivedVars.includes(v.name)" size="small" :model-value="mysqlConnHint(h, v.name)" disabled />
+                <el-select v-else-if="v.type==='select'" size="small" :teleported="false"
+                  :model-value="hostParamValue(h.id, v)" @change="val => onHostParamInput(h.id, v, val)">
+                  <el-option v-for="o in varOptions(v)" :key="o.value" :label="o.label" :value="o.value" />
+                </el-select>
+                <el-input v-else size="small" :model-value="hostParamValue(h.id, v)" @input="val => onHostParamInput(h.id, v, val)" :placeholder="v.default || '继承默认'" />
+                <span v-if="v.type==='mysql'" class="deploy-var-hint">{{ hostMySQLConn(h) ? '地址与管理员账号由该连接带出，密码部署时注入；平台会自动建库、建账号并初始化' : '手动填写地址与管理员账密即可，平台会自动建库、建账号并初始化' }}</span>
               </div>
             </div>
             <div v-if="selectedConfigs.length" class="deploy-host-cfg-fields">
@@ -232,16 +260,17 @@ window.DeployPage = {
   data() {
     return {
       step: 1, templates: [], tplLoading: false, tplLoaded: false, selectedTemplateId: null, selectedTemplate: null,
-      tplCat: '全部', tplFilter: '',
-      hosts: [], hostsLoading: false, hostsLoaded: false, selectedHostIds: new Set(), hostFilter: '', hostSort: { field: 'name', order: 'asc' },
+      tplCat: '全部', tplFilter: '', tplTarget: 'host',
+      hosts: [], hostsLoading: false, hostsLoaded: false, selectedHostIds: new Set(), hostFilter: '', hostTagFilter: [], hostSort: { field: 'name', order: 'asc' },
       hostParams: {}, // 逐主机变量覆盖 host_id -> {name: value}；留空字段=继承模板默认
       taskConfigs: {}, // 任务级自定义配置 config_key -> 内容（留空=用脚本默认）
       hostConfigs: {}, // 主机级自定义配置覆盖 host_id -> {key: content}
       deploying: false,
       wizardVisible: false,
-      // 镜像源：direct=直连拉取；hub=经已部署 Docker Registry 的主机中转
-      hubMode: 'direct', hubHostId: null, hubAutoInsecure: false,
-      registries: [], registriesLoading: false, registriesLoaded: false,
+      // 平台 MySQL 连接候选（变量 type=mysql 消费）：部署需要 MySQL 的模板时按需加载
+      mysqlConns: [], mysqlConnsLoading: false, mysqlConnsLoaded: false,
+      // 模板声明的离线资产：平台本地有就部署时分发到目标机，缺失时目标机现场下载兜底
+      assetCheck: [], assetCheckBusy: false, assetPending: null,
       tasks: [], tasksLoading: false,
       // 执行记录抽屉
       drawerVisible: false, recordMeta: null, recordHosts: [], recordLogs: [], logFilter: '',
@@ -253,13 +282,14 @@ window.DeployPage = {
       return ['系统', '工具', '数据库', '可视化', '消息队列', '配置注册中心', '监控', '其他', '未分类']
     },
     tplCategories() {
-      const s = new Set(this.templates.map(t => t.category || '未分类'))
+      // 分类页签只反映当前执行目标下真实存在的分类，避免切到 K8s 后还留着「消息队列」这类空页签
+      const s = new Set(this.templates.filter(t => (t.target || 'host') === this.tplTarget).map(t => t.category || '未分类'))
       const ordered = this.tplCategoryOrder.filter(c => s.has(c))
       const extra = [...s].filter(c => !this.tplCategoryOrder.includes(c)).sort()
       return ordered.concat(extra)
     },
     filteredTemplates() {
-      let list = this.templates
+      let list = this.templates.filter(t => (t.target || 'host') === this.tplTarget)
       if (this.tplCat !== '全部') {
         list = list.filter(t => (t.category || '未分类') === this.tplCat)
       }
@@ -274,8 +304,16 @@ window.DeployPage = {
       }
       return list
     },
+    // 主机标签集合（去重排序，供过滤下拉用；无标签归入 other，与列表徽标口径一致）
+    hostTags() {
+      const s = new Set(this.hosts.map(h => (h.tag || '').trim() || 'other'))
+      return [...s].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'))
+    },
     filteredHosts() {
       let list = this.hosts
+      if (this.hostTagFilter && this.hostTagFilter.length) {
+        list = list.filter(h => this.hostTagFilter.includes((h.tag || '').trim() || 'other'))
+      }
       if (this.hostFilter) {
         const kw = this.hostFilter.toLowerCase()
         list = list.filter(h => (h.name||'').toLowerCase().includes(kw) || (h.ip||'').toLowerCase().includes(kw) || (h.tag||'').toLowerCase().includes(kw))
@@ -283,9 +321,21 @@ window.DeployPage = {
       return this.sortHostList(list, this.hostSort)
     },
     selectedHosts() { return this.hosts.filter(h => this.selectedHostIds.has(h.id)) },
-    // 当前在线的 hub 候选（已登记 Docker Registry 服务）
-    onlineRegistries() { return this.registries.filter(r => r.status === 'online') },
-    hasTplVars() { return !!(this.selectedTemplate && this.selectedTemplate.variables && this.selectedTemplate.variables.length) },
+    hasTplVars() { return this.tplVisibleVars.length > 0 },
+    // 当前模板是否 K8s 目标：决定第二步的语义（选控制面 vs 选主机）
+    isK8sTarget() { return !!this.selectedTemplate && this.selectedTemplate.target === 'k8s' },
+    // 表单只渲染可见变量：type=hidden 是平台内部变量（如 db_port），脚本要用但不进表单
+    tplVisibleVars() {
+      return ((this.selectedTemplate && this.selectedTemplate.variables) || []).filter(v => v.type !== 'hidden')
+    },
+    // 模板是否要求 MySQL（变量 type=mysql）：有则在第 3 步给出「选择连接 / 手动填写」
+    tplMySQLVar() {
+      return ((this.selectedTemplate && this.selectedTemplate.variables) || []).find(v => v.type === 'mysql') || null
+    },
+    // 模板声明的离线资产（如 RabbitMQ 延迟队列插件）：空数组 = 该模板不需要
+    tplAssets() { return (this.selectedTemplate && this.selectedTemplate.assets) || [] },
+    // 选连接时由平台带出的字段：表单上改为只读，不再让人手填（清单见统一组件）
+    mysqlDerivedVars() { return window.MySQLConnSelect.derivedVars },
     // 模板声明的可覆盖配置文件
     selectedConfigs() { return (this.selectedTemplate && this.selectedTemplate.configs) || [] },
     // 存在必填变量未填的主机列表
@@ -317,6 +367,17 @@ window.DeployPage = {
       this.tplLoading = true
       try { const r = await api.get('/deploy/templates'); if (r.code === 0) { this.templates = r.data || []; this.tplLoaded = true } } catch (e) { /* */ } finally { this.tplLoading = false }
     },
+    // 切换执行目标：模板列表按 target 过滤，已选模板不匹配则清空（避免把 Docker 模板带进 K8s 流程）
+    switchTarget(t) {
+      if (this.tplTarget === t) return
+      this.tplTarget = t
+      this.tplCat = '全部'
+      if (this.selectedTemplate && (this.selectedTemplate.target || 'host') !== t) {
+        this.selectedTemplateId = null
+        this.selectedTemplate = null
+        this.hostParams = {}; this.taskConfigs = {}; this.hostConfigs = {}
+      }
+    },
     selectTemplate(t) {
       if (!t) return
       const changed = this.selectedTemplateId !== t.id
@@ -326,6 +387,8 @@ window.DeployPage = {
         this.hostParams = {}
         this.taskConfigs = {}
         this.hostConfigs = {}
+        // 换模板即换资产需求：清掉上一次的检测结果，等进入第 3 步再查
+        this.assetCheck = []
       }
     },
     async loadHosts() {
@@ -352,16 +415,48 @@ window.DeployPage = {
       else { this.selectedHostIds = new Set(this.filteredHosts.map(h => h.id)) }
     },
     /* ===== 逐主机变量 ===== */
+    // —— 平台 MySQL 连接（变量 type=mysql）——
+    async loadMySQLConns() {
+      if (this.mysqlConnsLoading || this.mysqlConnsLoaded) return
+      this.mysqlConnsLoading = true
+      try {
+        const r = await api.get('/mysql', { params: { page: 1, page_size: 200 } })
+        if (r.code === 0) { this.mysqlConns = r.data?.list || []; this.mysqlConnsLoaded = true }
+      } catch (e) { /* 接口不可用时退回手动填写 */ } finally { this.mysqlConnsLoading = false }
+    },
+    hostMySQLPick(h) {
+      const v = this.tplMySQLVar
+      if (!v) return 0
+      return parseInt(this.hostParamValue(h.id, v), 10) || 0
+    },
+    hostMySQLConn(h) { return this.mysqlConns.find(c => c.id === this.hostMySQLPick(h)) || null },
+    // 只读展示：由连接带出的派生字段（db_host / db_port / 账号 / 密码占位），格式化在组件里统一
+    mysqlConnHint(h, name) { return window.MySQLConnSelect.hintOf(this.hostMySQLConn(h), name) },
+    // 只写连接 ID：地址/端口/账号/密码在渲染期由后端按 ID 展开（单一事实来源）。
+    // 切回手动填写时清掉上一次连接留下的派生值，避免表单里残留别人的地址。
+    onHostMySQLPick(h, v, val) {
+      const id = parseInt(val, 10) || 0
+      const cur = { ...(this.hostParams[h.id] || {}) }
+      cur[v.name] = id > 0 ? String(id) : ''
+      if (!id) this.mysqlDerivedVars.forEach(name => delete cur[name])
+      this.hostParams = { ...this.hostParams, [h.id]: cur }
+    },
     hostParamValue(hostId, v) {
       const hp = this.hostParams[hostId]
       if (hp && Object.prototype.hasOwnProperty.call(hp, v.name)) return hp[v.name]
       return v.default || ''
     },
-    // 该主机缺失的必填变量名列表
+    // 下拉变量的选项：允许 ["db","file"]，也允许 [{value,label}]
+    varOptions(v) {
+      return (v.options || []).map((o) => (typeof o === 'string' ? { label: o, value: o } : { label: o.label || o.value, value: o.value }))
+    },
+    // 该主机缺失的必填变量名列表（选了平台 MySQL 连接时，地址/管理员凭据由连接带出，不再要求手填）
     hostMissingRequired(h) {
       if (!this.hasTplVars) return []
+      const conn = this.hostMySQLConn(h)
       return (this.selectedTemplate.variables || [])
         .filter(v => v.required && String(this.hostParamValue(h.id, v)).trim() === '')
+        .filter(v => !(conn && this.mysqlDerivedVars.includes(v.name)))
         .map(v => v.label || v.name)
     },
     onHostParamInput(hostId, v, val) {
@@ -413,23 +508,59 @@ window.DeployPage = {
       this.loadTemplates()
       this.wizardVisible = true
     },
+    /* ===== 离线资产（模板声明：优先本地分发，缺失时目标机现场下载） ===== */
+    async checkAssets() {
+      if (!this.tplAssets.length || !this.selectedTemplateId) { this.assetCheck = []; return }
+      this.assetCheckBusy = true
+      try {
+        const r = await api.post('/deploy/assets/check', { template_id: this.selectedTemplateId })
+        this.assetCheck = r.code === 0 ? (r.data.items || []) : []
+      } catch (e) { this.assetCheck = [] } finally { this.assetCheckBusy = false }
+    },
+    // 选本地文件：文件名必须与模板声明的期望文件名一致（避免推错版本）
+    pickAssetFile(a) {
+      this.assetPending = a
+      const el = this.$refs.assetFile
+      if (!el) return
+      el.value = ''
+      el.click()
+    },
+    async onAssetFile(e) {
+      const f = e.target.files && e.target.files[0]
+      const a = this.assetPending
+      if (!f || !a) return
+      if (f.name !== a.file_name) {
+        ElMessage.error('文件名需为 ' + a.file_name + '（当前 ' + f.name + '）')
+        return
+      }
+      this.assetCheckBusy = true
+      try {
+        const fd = new FormData()
+        fd.append('asset_key', a.key)
+        fd.append('version', a.version)
+        fd.append('file_name', a.file_name)
+        fd.append('file', f)
+        const r = await api.post('/stacks/assets/upload', fd, { timeout: 300000 })
+        if (r.code === 0) { ElMessage.success('已上传到平台资产库，部署时将直接分发'); await this.checkAssets() }
+      } catch (err) { ElMessage.error('上传失败') } finally { this.assetCheckBusy = false; this.assetPending = null }
+    },
+    // 服务端代下：平台先下载到本地资产库，部署时再 SFTP 分发（目标机不必联网）
+    async fetchAsset(a) {
+      this.assetCheckBusy = true
+      try {
+        const r = await api.post('/deploy/assets/fetch', {
+          template_id: this.selectedTemplateId, asset_key: a.key, version: a.version, file_name: a.file_name
+        }, { timeout: 600000 })
+        if (r.code === 0) { ElMessage.success('已下载到平台资产库，部署时将直接分发'); await this.checkAssets() }
+      } catch (e) { ElMessage.error('下载失败') } finally { this.assetCheckBusy = false }
+    },
     goStep(n) {
       if (n >= 2) this.loadHosts() // 主机列表懒加载（已加载则跳过）
+      if (n >= 3 && this.tplMySQLVar) this.loadMySQLConns() // MySQL 连接候选只在需要时取
+      if (n >= 3 && this.tplAssets.length) this.checkAssets() // 资产就绪状态同样进第 3 步再查
       this.step = n
     },
-    /* ===== 镜像源（hub 镜像主机） ===== */
-    async loadRegistries() {
-      if (this.registriesLoading || this.registriesLoaded) return
-      this.registriesLoading = true
-      try { const r = await api.get('/deploy/registries'); if (r.code === 0) { this.registries = r.data || []; this.registriesLoaded = true } } catch (e) { /* */ } finally { this.registriesLoading = false }
-    },
-    onHubModeChange(v) { if (v === 'hub') this.loadRegistries() },
-    // 从登记的服务 URL 取端口用于展示（http://ip:port → port）
-    // hub 候选展示：只给「主机名 · IP:端口」；地址含未渲染占位符或解析失败时退回纯 IP
-    hubLabel(r) {
-      const m = String(r.url || '').match(/^https?:\/\/([^/:]+):(\d+)/)
-      return r.host_name + ' · ' + (m ? m[1] + ':' + m[2] : r.host_ip)
-    },
+    /* ===== 向导重置 / 部署 ===== */
     resetWizard() {
       this.step = 1
       this.selectedTemplateId = null
@@ -440,18 +571,14 @@ window.DeployPage = {
       this.taskConfigs = {}; this.hostConfigs = {}
       this.selectedHostIds = new Set()
       this.hostFilter = ''
-      this.hubMode = 'direct'; this.hubHostId = null; this.hubAutoInsecure = false
+      this.hostTagFilter = []
     },
     /* ===== 部署（新建任务 → 新执行记录） ===== */
     async confirmDeploy() {
       if (!this.selectedHosts.length) { ElMessage.warning('请至少选择一台主机'); return }
-      if (this.hubMode === 'hub' && !this.hubHostId) { ElMessage.warning('请选择一台 hub 镜像主机'); return }
-      const hubTip = this.hubMode === 'hub'
-        ? '\n镜像源：hub 镜像主机（部署前先在 hub 上预热镜像）'
-        : ''
       try {
         await ElMessageBox.confirm(
-          '即将对 ' + this.selectedHosts.length + ' 台主机执行模板「' + this.selectedTemplate.name + '」，确认？' + hubTip,
+          '即将对 ' + this.selectedHosts.length + ' 台主机执行模板「' + this.selectedTemplate.name + '」，确认？',
           '确认部署', { type: 'warning', confirmButtonText: '确认执行', cancelButtonText: '取消' }
         )
       } catch (e) { return }
@@ -463,9 +590,7 @@ window.DeployPage = {
           host_ids: this.filteredHosts.filter(h => this.selectedHostIds.has(h.id)).map(h => h.id),
           host_params: this.buildHostParams(),
           configs: this.buildTaskConfigs(),
-          host_configs: this.buildHostConfigs(),
-          hub_host_id: this.hubMode === 'hub' ? (this.hubHostId || 0) : 0,
-          hub_auto_insecure: this.hubMode === 'hub' && this.hubAutoInsecure
+          host_configs: this.buildHostConfigs()
         })
         if (r.code === 0) {
           ElMessage.success('部署任务已创建')

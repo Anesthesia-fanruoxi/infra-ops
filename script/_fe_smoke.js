@@ -484,12 +484,19 @@ check(/border-bottom:\s*1px dashed/.test(ruleDocsHead) && !/border-radius/.test(
 {
   const hsSrc = fs.readFileSync(path.join(ROOT, 'template', 'static', 'pages', 'hostsec.js'), 'utf8')
   const hsTpl = String((sandbox.HostsecPage && sandbox.HostsecPage.template) || '')
-  check(!!sandbox.HostsecPage && /@click="startScan"/.test(hsTpl) && hsTpl.indexOf('分析所选') >= 0,
-    '主机安全页必须存在且有「分析所选」入口（window.HostsecPage）')
-  // 每台主机自己的「分析 / 最近 / 记录」三个入口（用户口径：结果不再铺在页面上）
-  check(hsTpl.indexOf('analyzeOne(row)') >= 0 && hsTpl.indexOf('openLatest(row)') >= 0
+  // 表头「采集所选」：这个词对应的是 SSH 采集 + 落库，不是模型分析（用户口径：
+  // 原来的「分析」其实只做采集，容易误解，按钮文案改成「采集」；真正的分析放到行内）
+  check(!!sandbox.HostsecPage && /@click="startScan"/.test(hsTpl) && hsTpl.indexOf('采集所选') >= 0,
+    '主机安全页必须存在且有「采集所选」入口（window.HostsecPage）')
+  // 每台主机自己的「采集 / 分析 / 记录」三个入口（用户口径：结果不再铺在页面上）
+  check(hsTpl.indexOf('analyzeOne(row)') >= 0 && hsTpl.indexOf('analyzeLatest(row)') >= 0
     && hsTpl.indexOf('openRecords(row)') >= 0,
-    '主机安全页每行要有「分析 / 最近 / 记录」三个入口')
+    '主机安全页每行要有「采集 / 分析 / 记录」三个入口')
+  // 行内「分析」= 打开最近采集结果并直接跑 AI（不需要再点「最近」）
+  check(hsSrc.indexOf('/hostsec/latest') >= 0 && hsSrc.indexOf('loadLatest') >= 0,
+    '主机安全页进入时必须拉「最近采集」（/hostsec/latest），否则状态列要点按钮才有内容')
+  check(hsTpl.indexOf('openLatest(row)') < 0 && hsTpl.indexOf('>最近<') < 0,
+    '「最近」按钮应已去掉：看最近结果改成点「最近采集」那一格')
   check(hsTpl.indexOf('v-if="task"') < 0 && hsTpl.indexOf('reports.length') < 0 && hsTpl.indexOf('查看结果') < 0,
     '主机安全页不该再有「体检进度 / 体检结果」区块（用户口径：去掉；进度改由每行状态与按钮 loading 承担）')
   // AI 弹框防误点：点遮罩不关，只能 ✕ 或 ESC
