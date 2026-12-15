@@ -31,11 +31,16 @@ func (r *MySQLRepo) List(keyword string, page, pageSize int) ([]model.MySQLConnV
 		return nil, 0, fmt.Errorf("mysql count: %w", err)
 	}
 
+	// pageSize<=0：不分页。SQLite 的 LIMIT -1 等价于不限制，避免变成 LIMIT 0 返回空集
 	offset := (page - 1) * pageSize
+	limit := pageSize
+	if pageSize <= 0 {
+		limit, offset = -1, 0
+	}
 	// 密文列只用于判断「是否已配置密码」，不进入 View 结构，故不会下发前端
 	q := "SELECT " + mysqlConnCols + ",c.encrypted_secret,IFNULL(h.name,'') FROM mysql_conns c " +
 		"LEFT JOIN hosts h ON h.id = c.ssh_host_id " + where + " ORDER BY c.id DESC LIMIT ? OFFSET ?"
-	rows, err := store.DB.Query(q, append(args, pageSize, offset)...)
+	rows, err := store.DB.Query(q, append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("mysql list: %w", err)
 	}

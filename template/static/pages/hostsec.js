@@ -32,7 +32,7 @@ window.HostsecPage = {
     <div class="tool-intro-copy">
       <span class="tool-eyebrow">HOST SECURITY AUDIT</span>
       <h1>主机安全</h1>
-      <p>RHEL 系只读体检（Rocky 9/10 · AlmaLinux · CentOS · Alibaba Cloud Linux 3）· 审计设施 · 登录爆破 · 提权路径 · SSH 配置 · SELinux · 防火墙 · 文件提权面 · 加固抽查 · AI 融合报告</p>
+      <p>RHEL 系只读体检（Rocky 9/10 · AlmaLinux · CentOS · Alibaba Cloud Linux 3）· 审计设施 · 登录爆破 · 提权路径 · SSH 配置 · SELinux · 防火墙 · 文件提权面 · 加固抽查 · 系统自启项 · AI 融合报告</p>
     </div>
     <div class="tool-intro-stats">
       <div class="tool-mini-stat"><span>纳管主机</span><strong>{{hosts.length}}</strong></div>
@@ -65,7 +65,7 @@ window.HostsecPage = {
         @selection-change="onSelectionChange">
         <el-table-column type="selection" width="42" />
         <el-table-column label="主机" min-width="180">
-          <template #default="{row}"><span style="font-weight:600">{{row.name}}</span>
+          <template #default="{row}"><span style="font-weight:600">{{hostLabel(row)}}</span>
             <span class="mono" style="font-size:12px;color:#9CA3AF;margin-left:8px">{{row.ip}}</span></template>
         </el-table-column>
         <el-table-column label="系统" min-width="160">
@@ -118,7 +118,18 @@ window.HostsecPage = {
       <div class="hs-raw-hint" v-if="active.raw_path">
         原始采集文本（本机只保留最近一次）：<span class="mono">{{active.raw_path}}</span>
       </div>
-      <div class="hs-report-body">
+      <!-- 两个视角：发现项（规则判定）/ 系统自启项（重启后会自动起来的东西）。
+           入侵处置的实际顺序是先看自启项——进程重启就没了，能活下来的只有这些入口。 -->
+      <div class="hs-report-switch">
+        <el-radio-group v-model="reportTab" size="small" @change="onReportTabChange">
+          <el-radio-button value="findings">发现项 · {{ (active.findings || []).length }}</el-radio-button>
+          <el-radio-button value="autostart">系统自启项<span v-if="autostart.loaded"> · {{ autostart.items.length }}</span></el-radio-button>
+        </el-radio-group>
+        <span class="hs-report-switch-hint" v-if="reportTab==='autostart'">
+          <template v-if="autostart.updated_at">采集于 {{ autostart.updated_at }} · </template>重启后会自动起来的入口（systemd / cron / at / rc.local / 容器 / 内核模块），按风险排序
+        </span>
+      </div>
+      <div class="hs-report-body" v-show="reportTab==='findings'">
         <div class="hs-finding" v-for="(f, i) in (active.findings || [])" :key="i" :class="'is-' + f.level">
           <div class="hs-finding-head" @click="toggleEv(active.host_id, i)">
             <span class="hs-dot"></span>
@@ -140,6 +151,38 @@ window.HostsecPage = {
             </div>
           </div>
         </div>
+      </div>
+
+      <!-- 系统自启项：从该主机最近一次采集的快照现算（不额外上机执行命令），
+           历史报告的页签读的也是这份最新快照，所以上面标注采集时间，不冒充历史时点。 -->
+      <div class="hs-autostart" v-if="reportTab==='autostart'" v-loading="autostart.loading">
+        <div class="hs-autostart-empty" v-if="!autostart.loading && !autostart.items.length">
+          <template v-if="autostart.updated_at">这次采集没有解析到任何自启项</template>
+          <template v-else>这台主机还没有采集记录，先回列表点「采集」</template>
+        </div>
+        <el-table v-else :data="autostart.items" size="small" max-height="64vh" class="hs-autostart-table">
+          <el-table-column label="" width="64" fixed>
+            <template #default="{row}">
+              <span v-if="row.risk" class="hs-auto-badge" :class="'is-' + row.risk">{{ row.risk === 'danger' ? '高危' : '复核' }}</span>
+              <span v-else class="hs-auto-ok">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="来源" width="110">
+            <template #default="{row}"><span class="hs-auto-src">{{ autoSourceText(row.source) }}</span></template>
+          </el-table-column>
+          <el-table-column label="名称 / 触发条件" min-width="180">
+            <template #default="{row}"><span class="mono" style="font-size:12px">{{ row.name }}</span></template>
+          </el-table-column>
+          <el-table-column label="执行的命令 / 脚本" min-width="300" show-overflow-tooltip>
+            <template #default="{row}"><span class="mono" style="font-size:12px">{{ row.target || '-' }}</span></template>
+          </el-table-column>
+          <el-table-column label="用户" width="78">
+            <template #default="{row}"><span class="mono" style="font-size:12px">{{ row.user || '-' }}</span></template>
+          </el-table-column>
+          <el-table-column label="说明" min-width="220" show-overflow-tooltip>
+            <template #default="{row}"><span style="font-size:12px;color:var(--text-sub)">{{ row.note || '-' }}</span></template>
+          </el-table-column>
+        </el-table>
       </div>
     </div>
   </el-drawer>
@@ -278,7 +321,10 @@ window.HostsecPage = {
       // 补充说明弹框：start=分析前，append=结果后追加并重算
       noteOpen: false, noteDraft: '', noteMode: 'start', noteFor: null,
       // 结果走抽屉、AI 安全报告走弹框：不把大段内容直接铺在页面上，避免和菜单/页面布局互相挤压
-      reportOpen: false, active: null, aiOpen: false
+      reportOpen: false, active: null, aiOpen: false,
+      // 报告抽屉两个视角：findings=规则发现项，autostart=系统自启项（重启后会自动起来的入口）
+      reportTab: 'findings',
+      autostart: { loading: false, loaded: false, items: [], updated_at: '', danger: 0, warn: 0 }
     }
   },
   computed: {
@@ -303,7 +349,7 @@ window.HostsecPage = {
           if (tags.indexOf(key) < 0) return false
         }
         if (!k) return true
-        return String(h.name || '').toLowerCase().includes(k) || String(h.ip || '').includes(k)
+        return window.hostMatchesKeyword ? window.hostMatchesKeyword(h, k) : (String(h.name || '').toLowerCase().includes(k) || String(h.ip || '').includes(k))
       })
     },
     // reportTitle / aiDialogTitle / aiHtml / historyTitle 必须是 computed：模板里作 `:title` / `v-html` 裸引用
@@ -357,13 +403,14 @@ window.HostsecPage = {
   },
   beforeUnmount() { this.stopPolling() },
   methods: {
+    hostLabel(row) { return window.hostDisplayName ? window.hostDisplayName(row) : (row?.name || '') },
     hostOS(row) {
       try { return (JSON.parse(row.info_json || '{}') || {}).os || '' } catch (e) { return '' }
     },
     async loadHosts() {
       this.loadingHosts = true
       try {
-        const r = await api.get('/hosts', { params: { page: 1, page_size: 200 } })
+        const r = await api.get('/hosts', { params: { all: 1 } })
         if (r.code === 0) this.hosts = (r.data && r.data.list) || []
       } catch (e) { /* 拦截器已提示 */ } finally { this.loadingHosts = false }
     },
@@ -480,7 +527,7 @@ window.HostsecPage = {
     },
     // openRecords 行内「记录」：这台主机的历史报告列表（与「最近」共用结果抽屉）
     async openRecords(row) {
-      this.active = { host_id: row.id, host_name: row.name, host_ip: row.ip }
+      this.active = { host_id: row.id, host_name: this.hostLabel(row), host_ip: row.ip }
       this.historyHostId = row.id
       try {
         const r = await api.get('/hostsec/reports', { params: { host_id: row.id } })
@@ -492,7 +539,52 @@ window.HostsecPage = {
     openReport(r) {
       if (!r) return
       this.active = r
+      // 每次换报告都回到「发现项」，并把自启清单置为未加载（避免上一台的清单闪一下）
+      this.reportTab = 'findings'
+      this.autostart = { loading: false, loaded: false, items: [], updated_at: '', danger: 0, warn: 0 }
       this.reportOpen = true
+      // 后台预取自启清单：页签上的条数与「有没有高危项」要能一眼看到，切过去也不用等
+      this.loadAutostart(r.host_id)
+    },
+    // onReportTabChange 切到自启项时才真的去拉（预取失败时这里是兜底）
+    onReportTabChange(v) {
+      if (v === 'autostart' && !this.autostart.loaded && !this.autostart.loading) {
+        this.loadAutostart(this.active && this.active.host_id)
+      }
+    },
+    // loadAutostart 取该主机最近一次采集的自启项清单（后端从快照现算，不再上主机）
+    async loadAutostart(hostID) {
+      if (!hostID) return
+      this.autostart.loading = true
+      try {
+        const r = await api.get('/hostsec/autostart', { params: { host_id: hostID } })
+        if (r && r.code === 0 && r.data) {
+          this.autostart.items = r.data.items || []
+          this.autostart.updated_at = r.data.updated_at || ''
+          this.autostart.danger = r.data.danger || 0
+          this.autostart.warn = r.data.warn || 0
+          this.autostart.loaded = true
+        }
+      } catch (e) { /* 拦截器已提示 */ } finally {
+        this.autostart.loading = false
+      }
+    },
+    // autoSourceText 自启来源的中文短标签（表格一列，太长的名字会挤掉命令列）
+    autoSourceText(s) {
+      return {
+        systemd: 'systemd',
+        'systemd-user': '用户 unit',
+        'drop-in': 'unit 覆盖',
+        sysv: 'SysV',
+        cron: 'cron',
+        at: 'at',
+        rc: 'rc.local',
+        preload: '动态库预加载',
+        supervisor: 'supervisor',
+        container: '容器重启',
+        timer: 'timer',
+        module: '内核模块'
+      }[s] || s
     },
     async openHistory(it) {
       try {
@@ -644,7 +736,7 @@ window.HostsecPage = {
       const d = new Date()
       const now = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' '
         + pad(d.getHours()) + ':' + pad(d.getMinutes())
-      const names = this.selected.map(h => h.name).join('、')
+      const names = this.selected.map(h => this.hostLabel(h)).join('、')
       const head = '# 集群融合分析 · ' + this.selected.length + ' 台\n\n'
         + '> 主机：' + names + '\n> 导出时间：' + now + '\n\n---\n\n'
       const name = '集群融合分析-' + now.replace(/[-: ]/g, '') + '.md'

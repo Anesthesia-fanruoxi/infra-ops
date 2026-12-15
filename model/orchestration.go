@@ -14,8 +14,11 @@ type Orchestration struct {
 	OkHosts     int    `json:"ok_hosts"`    // 最近运行成功主机数
 	FailHosts   int    `json:"fail_hosts"`  // 最近运行失败主机数
 	TotalHosts  int    `json:"total_hosts"` // 最近运行总主机数
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
+	// PendingSteps 最近运行里仍待执行的「步骤×主机」单元数：
+	// >0 说明任务执行后追加过步骤/主机，列表给「继续执行」入口。
+	PendingSteps int    `json:"pending_steps"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 // OrchestrationStep 编排步骤 = 一个「部署单元」：模板 + 该步骤自己的主机集 + 逐台变量。
@@ -35,18 +38,20 @@ type OrchestrationStep struct {
 
 // OrchestrationRun 编排运行实例。
 type OrchestrationRun struct {
-	ID              int64   `json:"id"`
-	OrchestrationID int64   `json:"orchestration_id"`
-	Name            string  `json:"name"`
-	ExecMode        string  `json:"exec_mode"`
-	Status          string  `json:"status"` // running/success/partial/failed
-	TotalHosts      int     `json:"total_hosts"`
-	OkHosts         int     `json:"ok_hosts"`
-	FailHosts       int     `json:"fail_hosts"`
-	TriggerType     string  `json:"trigger_type"`
-	HostIDs         string  `json:"-"`
-	CreatedAt       string  `json:"created_at"`
-	FinishedAt      *string `json:"finished_at"`
+	ID              int64  `json:"id"`
+	OrchestrationID int64  `json:"orchestration_id"`
+	Name            string `json:"name"`
+	ExecMode        string `json:"exec_mode"`
+	Status          string `json:"status"` // running/success/partial/failed
+	TotalHosts      int    `json:"total_hosts"`
+	OkHosts         int    `json:"ok_hosts"`
+	FailHosts       int    `json:"fail_hosts"`
+	TriggerType     string `json:"trigger_type"`
+	HostIDs         string `json:"-"`
+	// PendingSteps 本次运行中仍为 pending 的「步骤×主机」单元数（执行后追加的步骤/主机）。
+	PendingSteps int     `json:"pending_steps"`
+	CreatedAt    string  `json:"created_at"`
+	FinishedAt   *string `json:"finished_at"`
 }
 
 // OrchestrationRunStep 运行明细：每主机×每步骤一行。

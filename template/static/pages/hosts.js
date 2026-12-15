@@ -4,7 +4,7 @@ window.HostsPage = {
 <div class="hosts-page">
   <section class="hosts-intro">
     <div class="hosts-intro-copy"><span class="hosts-eyebrow">HOST INVENTORY</span><h1>主机管理</h1><p>集中管理主机接入、状态与资源巡检</p></div>
-    <div class="hosts-intro-stats"><div class="hosts-mini-stat"><span>当前页</span><strong>{{list.length}}</strong></div><div class="hosts-mini-stat"><span>主机总数</span><strong>{{total}}</strong></div></div>
+    <div class="hosts-intro-stats"><div class="hosts-mini-stat"><span>已加载</span><strong>{{list.length}}</strong></div><div class="hosts-mini-stat"><span>主机总数</span><strong>{{total}}</strong></div></div>
   </section>
   <div class="page-card hosts-panel">
     <div class="card-header hosts-toolbar">
@@ -12,8 +12,7 @@ window.HostsPage = {
         <el-select v-model="sort.field" style="width:108px"><el-option label="按主机名" value="name" /><el-option label="按 IP" value="ip" /></el-select>
         <el-button :title="sort.order==='asc'?'切换降序':'切换升序'" @click="toggleSortOrder">{{sort.order==='asc' ? '↑ 升序' : '↓ 降序'}}</el-button>
         <el-select v-model="filter.status" placeholder="状态" clearable style="width:115px"><el-option label="在线" value="online" /><el-option label="离线" value="offline" /><el-option label="未验证" value="unverified" /></el-select>
-        <el-input v-model="filter.name" placeholder="主机名称，模糊搜索" clearable style="width:170px" />
-        <el-input v-model="filter.ip" placeholder="IP 地址，模糊搜索" clearable style="width:170px" />
+        <el-input v-model="filter.keyword" placeholder="全局搜索：主机名 / IP" clearable style="width:220px" @clear="applyKeywordFilter" />
         <el-select v-model="filter.tags" multiple collapse-tags collapse-tags-tooltip clearable filterable
           size="small" placeholder="标签" style="width:180px" class="hosts-tag-filter">
           <el-option v-for="t in tagOptions" :key="t.name" :label="t.name + '（' + t.count + '）'" :value="t.name" />
@@ -86,7 +85,8 @@ window.HostsPage = {
       </article>
       <empty-state v-if="!loading && !list.length" text="暂无主机" />
     </div>
-    <div class="hosts-pagination"><el-pagination v-model:current-page="pg" :page-size="20" :total="total" layout="total, prev, pager, next" @current-change="connectSSE" /></div>
+    <!-- 全量列表：不分页（all=1），搜索/筛选都走后端 SQL，底部不再放分页器 -->
+    <div class="hosts-count-hint" v-if="total > list.length">已加载 {{list.length}} / 共 {{total}} 台</div>
   </div>
   <el-drawer v-model="drawer" :title="detail?.name" size="720px">
     <div class="detail-section"><h4>基本信息</h4><div class="detail-grid"><div class="detail-item"><div class="label">IP</div><div class="value mono">{{detail.ip}}</div></div><div class="detail-item"><div class="label">端口</div><div class="value mono">{{detail.port}}</div></div><div class="detail-item"><div class="label">标签</div><div class="value"><span v-for="t in hostTags(detail)" :key="t" class="tag-badge" :class="tagClass(t)">{{tagLabel(t)}}</span><span v-if="!hostTags(detail).length">其他</span></div></div><div class="detail-item"><div class="label">状态</div><div class="value"><span class="status-badge" :class="detail.status"><span class="dot"></span>{{statusText(detail.status)}}</span></div></div></div></div>
@@ -199,7 +199,7 @@ window.HostsPage = {
   </el-dialog>
 </div>`,
   data() {
-    return { list: [], loading: false, pg: 1, total: 0, tagOptions: [], filter: { tags: [], status: '', name: '', ip: '' }, sort: JSON.parse(localStorage.getItem('hosts-sort') || '{"field":"name","order":"asc"}'), viewMode: localStorage.getItem('hosts-view-mode') || 'table', drawer: false, detail: null, installs: [], installsLoading: false, services: [], clusters: [], clustersLoading: false, dialog: false, form: {}, creds: [], credLoading: false, credsLoaded: false, saving: false, eventSource: null, batchDialog: false, batchForm: { credential_id: null, ips: '', port: 22, tags: [], remark: '', auto_test: true }, batchSubmitting: false, batchTimer: null, preview: { count: 0, dup: 0, err: '' }, result: { show: false, created: 0, failed: 0, skipped: 0, results: [] } }
+    return { list: [], loading: false, pg: 1, total: 0, tagOptions: [], filter: { tags: [], status: '', keyword: '' }, sort: JSON.parse(localStorage.getItem('hosts-sort') || '{"field":"name","order":"asc"}'), viewMode: localStorage.getItem('hosts-view-mode') || 'table', drawer: false, detail: null, installs: [], installsLoading: false, services: [], clusters: [], clustersLoading: false, dialog: false, form: {}, creds: [], credLoading: false, credsLoaded: false, saving: false, eventSource: null, keywordTimer: null, batchDialog: false, batchForm: { credential_id: null, ips: '', port: 22, tags: [], remark: '', auto_test: true }, batchSubmitting: false, batchTimer: null, preview: { count: 0, dup: 0, err: '' }, result: { show: false, created: 0, failed: 0, skipped: 0, results: [] } }
   },
   computed: {
     baseInstalls() { return this.installs.filter(it => !/^套件[:]/.test(it.template_name)) },
@@ -213,11 +213,14 @@ window.HostsPage = {
     this.connectSSE()
     this.loadTagOptions()
   },
-  beforeUnmount() { if (this.eventSource) this.eventSource.close() },
+  beforeUnmount() {
+    clearTimeout(this.keywordTimer)
+    if (this.eventSource) this.eventSource.close()
+  },
   watch: {
     'filter.status'() { this.pg = 1; this.connectSSE() },
-    'filter.name'() { this.pg = 1; this.connectSSE() },
-    'filter.ip'() { this.pg = 1; this.connectSSE() },
+    // 关键字全库搜：防抖后再连 SSE，避免每敲一个字就重连
+    'filter.keyword'() { this.scheduleKeywordFilter() },
     'filter.tags'() { this.pg = 1; this.connectSSE() },
     'sort.field'() { this.pg = 1; localStorage.setItem('hosts-sort', JSON.stringify(this.sort)); this.connectSSE() },
     'sort.order'() { this.pg = 1; localStorage.setItem('hosts-sort', JSON.stringify(this.sort)); this.connectSSE() },
@@ -225,13 +228,25 @@ window.HostsPage = {
   },
   methods: {
     toggleSortOrder() { this.sort = { ...this.sort, order: this.sort.order === 'asc' ? 'desc' : 'asc' } },
+    scheduleKeywordFilter() {
+      clearTimeout(this.keywordTimer)
+      this.keywordTimer = setTimeout(() => this.applyKeywordFilter(), 300)
+    },
+    applyKeywordFilter() {
+      clearTimeout(this.keywordTimer)
+      this.pg = 1
+      this.connectSSE()
+    },
     sseUrl() {
-      const params = new URLSearchParams({ page: this.pg, page_size: 20, sort: this.sort.field || 'name', order: this.sort.order || 'asc' })
+      // all=1：一次取全量（主机是几十~几百的台账规模）。page_size 在共享分页里会被钳到 100，
+      // 传多大都只回 20 条，表现为「第 21 台之后既看不到也搜不到」。
+      const params = new URLSearchParams({ all: '1', sort: this.sort.field || 'name', order: this.sort.order || 'asc' })
       // 多选：逗号拼接，后端按逗号拆开做精确匹配（tags 数组元素 + 老 tag 列）
       if (this.filter.tags && this.filter.tags.length) params.set('tag', this.filter.tags.join(','))
       if (this.filter.status) params.set('status', this.filter.status)
-      if (this.filter.name) params.set('name', this.filter.name)
-      if (this.filter.ip) params.set('ip', this.filter.ip)
+      // keyword：全库名称/IP/巡检主机名 OR 匹配后再分页，不是只搜当前页
+      const kw = String(this.filter.keyword || '').trim()
+      if (kw) params.set('keyword', kw)
       return '/api/sse/hosts?' + params.toString()
     },
     connectSSE() {
@@ -258,15 +273,15 @@ window.HostsPage = {
       })
       this.eventSource.onerror = () => { /* SSE 连接异常，等待重连 */ }
     },
+    // 每次展开都重新查：凭据是本地 SQLite 的几十条数据，查一次比「缓存过期导致刚新增的
+    // 凭据在下拉里不出现」划算得多（用户明确要求不缓存）
     onCredDropdown(visible) {
-      if (visible && !this.credsLoaded && !this.credLoading) {
-        this.loadCreds()
-      }
+      if (visible && !this.credLoading) this.loadCreds()
     },
     async loadCreds() {
       this.credLoading = true
       try {
-        const r = await api.get('/credentials', { params: { page: 1, page_size: 100 } })
+        const r = await api.get('/credentials', { params: { all: 1 } })
         this.creds = r.data?.list || []
         this.credsLoaded = true
       } catch (e) { /* */ } finally { this.credLoading = false }
@@ -276,7 +291,7 @@ window.HostsPage = {
       this.batchDialog = true
       this.batchForm = { credential_id: null, ips: '', port: 22, tag: 'other', remark: '', auto_test: true }
       this.preview = { count: 0, dup: 0, err: '' }
-      if (!this.credsLoaded) this.loadCreds()
+      this.loadCreds()
     },
     onIpsInput() {
       clearTimeout(this.batchTimer)
@@ -374,8 +389,8 @@ window.HostsPage = {
      errText(code) { return { 1001: 'SSH 连接失败', 1002: 'SSH 认证失败', 1003: 'host key 发生变化', 1004: '信息采集失败' }[code] || ('错误 ' + code) },
     closeResultRefresh() { this.result.show = false; this.connectSSE() },
     info(row) { if (!row.info_json || row.info_json === '{}') return null; try { return typeof row.info_json === 'string' ? JSON.parse(row.info_json) : row.info_json } catch (e) { return null } },
-    // 展示名优先用系统主机名（巡检采集），无则回退平台名称
-    displayName(row) { const h = this.info(row)?.hostname; return (h && String(h).trim()) || row.name },
+    // 与其它页面统一：优先巡检 hostname，再回落台账 name（见 app.js hostDisplayName）
+    displayName(row) { return window.hostDisplayName ? window.hostDisplayName(row) : (this.info(row)?.hostname || row.name) },
     specText(row) { const i = this.info(row); if (!i) return '-'; const mem = i.mem_total_mb ? (i.mem_total_mb >= 1024 ? Math.round(i.mem_total_mb/1024)+'G' : i.mem_total_mb+'M') : '?'; return (i.cpu_cores||'?')+'C/'+mem },
     loadPct(row) { const i = this.info(row); if (!i || !i.load1 || !i.cpu_cores) return 0; return Math.round(i.load1/i.cpu_cores*100) },
     memPct(row) { const i = this.info(row); return i?.mem_used_percent ? Math.round(i.mem_used_percent) : 0 },
@@ -456,15 +471,99 @@ window.HostsPage = {
       this.loadTagOptions() // 打开时刷新一次枚举，别人新加的标签也能选到
     },
     async save() {
+      if (!String(this.form.ip || '').trim()) { this.$message.warning('请填写 IP'); return }
+      if (!this.form.credential_id) { this.$message.warning('请选择凭据'); return }
       this.saving = true
       try {
-        if (this.form.id) await api.put('/hosts/'+this.form.id, this.form); else await api.post('/hosts', this.form)
-        this.dialog = false; this.connectSSE()
-      } catch (e) { /* */ } finally { this.saving = false }
+        const isNew = !this.form.id
+        // 业务失败也是 HTTP 200 + code≠0，拦截器不会弹错；这里必须自己判断，否则表现为「点保存没反应」
+        const r = isNew
+          ? await api.post('/hosts', this.form)
+          : await api.put('/hosts/' + this.form.id, this.form)
+        if (!r || r.code !== 0) {
+          this.$message.error((r && r.message) || '保存失败')
+          return
+        }
+        this.dialog = false
+        this.connectSSE()
+        if (isNew) {
+          // 保存并测试：先落库再测，测失败只影响状态列，不回滚（用户口径：无论成败都保存）
+          await this.autoTestNew(r.data && r.data.id)
+        } else {
+          this.$message.success('已更新')
+        }
+      } catch (e) { /* 拦截器已提示网络/HTTP 错误 */ } finally { this.saving = false }
+    },
+    // autoTestNew 新增主机后的主动探测：主机已经存进去了，这里只负责把结果告诉用户
+    async autoTestNew(id) {
+      if (!id) { this.$message.success('已创建（未拿到 ID，请手动点「测试」）'); return }
+      const tip = this.$message({ message: '已创建，正在测试连接…', type: 'info', duration: 0 })
+      let acceptNewKey = false
+      try {
+        for (;;) {
+          const url = '/hosts/' + id + '/test' + (acceptNewKey ? '?accept_new_key=1' : '')
+          const r = await api.post(url)
+          if (r && r.code === 0) { tip.close(); this.$message.success('已创建，连接正常'); return }
+          // 极少见：同一 IP 换过机器时指纹会变，交给人确认，不自动信任
+          if (r && r.code === 1003 && !acceptNewKey) {
+            tip.close()
+            try {
+              await this.$confirm(
+                '该主机 SSH 指纹与已有记录不一致，若确认是重装系统或换机，可信任新指纹并重试。',
+                '主机身份变更',
+                { type: 'warning', confirmButtonText: '信任并重试', cancelButtonText: '稍后手动测试' }
+              )
+              acceptNewKey = true
+              continue
+            } catch (e) { return }
+          }
+          tip.close()
+          this.$message.warning('已保存，但连接失败：' + ((r && r.message) || '未知错误'))
+          return
+        }
+      } catch (e) {
+        tip.close()
+        this.$message.warning('已保存，连接测试未完成（网络错误）')
+      } finally {
+        this.connectSSE()
+      }
     },
     async testConn(row) {
       row._testing = true
-       try { const r = await api.post('/hosts/'+row.id+'/test'); if (r.code===0) { row.status='online'; this.$message.success('连接成功') } else { this.$message.error(r.message||'连接失败') } } catch (e) { this.$message.error('网络错误') } finally { row._testing = false }
+      try {
+        let acceptNewKey = false
+        for (;;) {
+          const url = '/hosts/' + row.id + '/test' + (acceptNewKey ? '?accept_new_key=1' : '')
+          const r = await api.post(url)
+          if (r && r.code === 0) {
+            row.status = 'online'
+            const d = r.data || {}
+            if (d.latency_ms != null) row.latency_ms = d.latency_ms
+            if (d.info) row.info_json = JSON.stringify(d.info)
+            if (d.name) row.name = d.name
+            this.$message.success(acceptNewKey ? '已信任新指纹并连接成功' : '连接成功')
+            return
+          }
+          // 指纹变更：确认后清旧指纹再测一次（重装系统常见）
+          if (r && r.code === 1003 && !acceptNewKey) {
+            try {
+              await this.$confirm(
+                '该主机 SSH 指纹与上次记录不一致。若确认是重装系统或换机导致，可信任新指纹并重试。',
+                '主机身份变更',
+                { type: 'warning', confirmButtonText: '信任并重试', cancelButtonText: '取消' }
+              )
+              acceptNewKey = true
+              continue
+            } catch (e) { return }
+          }
+          this.$message.error((r && r.message) || '连接失败')
+          return
+        }
+      } catch (e) {
+        this.$message.error('网络错误')
+      } finally {
+        row._testing = false
+      }
     },
     delHost(row) {
       this.$confirm('确认删除该主机？','提示',{type:'warning'}).then(async()=>{ try { await api.delete('/hosts/'+row.id); this.connectSSE() } catch(e){} }).catch(()=>{})

@@ -47,9 +47,14 @@ func (r *CredentialRepo) List(keyword string, page, pageSize int) ([]model.Crede
 		return nil, 0, fmt.Errorf("credential count: %w", err)
 	}
 
+	// pageSize<=0：不分页（LIMIT -1 即 SQLite 的不限制；直接用 0 会返回空集）
 	offset := (page - 1) * pageSize
+	limit := pageSize
+	if pageSize <= 0 {
+		limit, offset = -1, 0
+	}
 	query := "SELECT id,name,type,username,encrypted_secret,fingerprint,remark,created_at,updated_at FROM credentials " + where + " ORDER BY id DESC LIMIT ? OFFSET ?"
-	queryArgs := append(args, pageSize, offset)
+	queryArgs := append(args, limit, offset)
 
 	rows, err := store.DB.Query(query, queryArgs...)
 	if err != nil {

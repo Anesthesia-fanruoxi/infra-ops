@@ -127,7 +127,7 @@ func TestHostTagFilterMulti(t *testing.T) {
 		}
 	}
 
-	list, total, err := r.List("web", "", "", "", "name", "asc", 1, 20)
+	list, total, err := r.List("web", "", "", "", "", "name", "asc", 1, 20)
 	if err != nil {
 		t.Fatalf("查询失败: %v", err)
 	}
@@ -136,11 +136,59 @@ func TestHostTagFilterMulti(t *testing.T) {
 		t.Fatalf("单值过滤应为 1 台（精确匹配），实际 total=%d %+v", total, list)
 	}
 
-	list, total, err = r.List("web,db", "", "", "", "name", "asc", 1, 20)
+	list, total, err = r.List("web,db", "", "", "", "", "name", "asc", 1, 20)
 	if err != nil {
 		t.Fatalf("多值查询失败: %v", err)
 	}
 	if total != 2 {
 		t.Fatalf("多选应命中 2 台（web-01/db-01），实际 %d：%+v", total, list)
+	}
+}
+
+// TestHostKeywordSearchOR 全局关键字：名称 / IP / 巡检主机名 OR 匹配，且作用于全库（不是当前页）。
+func TestHostKeywordSearchOR(t *testing.T) {
+	setupLogDB(t)
+	r := NewHostRepo()
+	if _, err := store.DB.Exec(
+		`INSERT INTO credentials (id,name,type,username,encrypted_secret) VALUES (1,'c','password','root',x'00')`); err != nil {
+		t.Fatalf("造凭据失败: %v", err)
+	}
+	for _, h := range []struct{ name, ip, info string }{
+		{"zcbus", "10.7.212.79", `{"hostname":"zcbus"}`},
+		{"web-01", "192.168.1.10", `{"hostname":"web-01"}`},
+		{"db-01", "10.0.0.5", `{"hostname":"mysql-primary"}`},
+	} {
+		if _, err := store.DB.Exec(
+			`INSERT INTO hosts(name,ip,tag,tags,credential_id,info_json) VALUES(?,?,?,?,1,?)`,
+			h.name, h.ip, "other", "[]", h.info); err != nil {
+			t.Fatalf("造主机失败: %v", err)
+		}
+	}
+
+	// 用 IP 搜到台账名是 zcbus 的那台
+	list, total, err := r.List("", "", "", "", "10.7.212.79", "name", "asc", 1, 20)
+	if err != nil {
+		t.Fatalf("按 IP 关键字失败: %v", err)
+	}
+	if total != 1 || len(list) != 1 || list[0].Name != "zcbus" {
+		t.Fatalf("IP 关键字应命中 zcbus，实际 total=%d %+v", total, list)
+	}
+
+	// 用巡检主机名命中（台账名不同）
+	list, total, err = r.List("", "", "", "", "mysql-primary", "name", "asc", 1, 20)
+	if err != nil {
+		t.Fatalf("按巡检主机名失败: %v", err)
+	}
+	if total != 1 || list[0].Name != "db-01" {
+		t.Fatalf("巡检主机名应命中 db-01，实际 total=%d %+v", total, list)
+	}
+
+	// 旧 keyword 误做成 AND 时，名称与 IP 同时 LIKE 同一串会 0 命中；OR 后应仍能按名称搜到
+	list, total, err = r.List("", "", "", "", "zcbus", "name", "asc", 1, 20)
+	if err != nil {
+		t.Fatalf("按名称关键字失败: %v", err)
+	}
+	if total != 1 || list[0].IP != "10.7.212.79" {
+		t.Fatalf("名称关键字应命中 10.7.212.79，实际 total=%d %+v", total, list)
 	}
 }

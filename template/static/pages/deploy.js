@@ -19,8 +19,10 @@ window.DeployPage = {
     </div>
   </section>
 
-  <!-- 新建任务：三步引导弹框 -->
-  <el-dialog v-model="wizardVisible" title="新建部署任务" width="85%" top="15vh" class="deploy-wizard-dialog" :close-on-click-modal="false" @closed="resetWizard">
+  <!-- 新建任务：三步引导弹框（失败记录重新运行时同一弹框复用，仅预填内容不同） -->
+  <el-dialog v-model="wizardVisible" :title="rerunFrom ? '重新运行部署任务' : '新建部署任务'" width="85%" top="15vh" class="deploy-wizard-dialog" :close-on-click-modal="false" @closed="resetWizard">
+    <el-alert v-if="rerunFrom" class="deploy-rerun-alert" type="info" show-icon :closable="true"
+      :title="'已回填任务 #' + rerunFrom + ' 的原始配置'" :description="rerunTip" @close="rerunFrom = 0" />
     <el-steps :active="step - 1" finish-status="success" align-center style="margin-bottom:20px">
       <el-step title="选择模板" />
       <el-step :title="isK8sTarget ? '选择控制面' : '选择主机'" />
@@ -35,8 +37,8 @@ window.DeployPage = {
           <button type="button" class="tpl-filter-tab" :class="{active: tplTarget==='k8s'}" @click="switchTarget('k8s')">K8s 部署</button>
         </div>
         <div class="deploy-tpl-cats">
-          <button type="button" class="tpl-filter-tab" :class="{active: tplCat==='全部'}" @click="tplCat='全部'">全部</button>
-          <button type="button" v-for="c in tplCategories" :key="c" class="tpl-filter-tab" :class="{active: tplCat===c}" @click="tplCat=c">{{c}}</button>
+          <button type="button" class="tpl-filter-tab" :class="{active: tplCat==='全部'}" @click="tplCat='全部'">全部<span class="tpl-tab-count">{{ tplCount('全部') }}</span></button>
+          <button type="button" v-for="c in tplCategories" :key="c" class="tpl-filter-tab" :class="{active: tplCat===c}" @click="tplCat=c">{{c}}<span class="tpl-tab-count">{{ tplCount(c) }}</span></button>
         </div>
         <el-input v-model="tplFilter" placeholder="搜索模板名 / 描述 / 分类" clearable size="small" style="width:240px" />
       </div>
@@ -79,13 +81,13 @@ window.DeployPage = {
           style="width:170px" :teleported="false" placeholder="按标签过滤" no-data-text="当前列表没有标签">
           <el-option v-for="t in hostTags" :key="t" :label="t" :value="t" />
         </el-select>
-        <el-button size="small" @click="toggleSelectAll">{{ selectedHosts.length === filteredHosts.length ? '取消全选' : '全选' }}</el-button>
+        <el-button size="small" @click="toggleSelectAll">{{ selectedHosts.length === selectableHosts.length && selectableHosts.length ? '取消全选' : '全选' }}</el-button>
         <span class="deploy-sel-count">已选 {{selectedHosts.length}} 台</span>
       </div>
       <div class="deploy-host-list deploy-host-list--dialog" v-loading="hostsLoading">
         <label v-for="h in filteredHosts" :key="h.id" class="deploy-host-item" :class="{'deploy-host-item--sel': selectedHostIds.has(h.id)}">
-          <el-checkbox :model-value="selectedHostIds.has(h.id)" @change="toggleHost(h.id)" />
-          <span class="deploy-host-name">{{h.name}}</span>
+          <el-checkbox :model-value="selectedHostIds.has(h.id)" :disabled="h.status==='offline'" @change="toggleHost(h.id)" />
+          <span class="deploy-host-name">{{hostLabel(h)}}</span>
           <span class="mono deploy-host-ip">{{h.ip}}</span>
           <span class="tag-badge other" style="font-size:10px">{{h.tag || 'other'}}</span>
           <span class="status-badge" :class="h.status"><span class="dot"></span>{{h.status==='online'?'在线':h.status==='offline'?'离线':'未验证'}}</span>
@@ -143,23 +145,26 @@ window.DeployPage = {
         <div class="deploy-host-vars-list">
           <div class="deploy-host-var-row" v-for="h in selectedHosts" :key="h.id">
             <div class="deploy-host-var-rowhead">
-              <span class="deploy-host-name">{{h.name}}</span>
+              <span class="deploy-host-name">{{hostLabel(h)}}</span>
               <span class="mono deploy-host-ip">{{h.ip}}</span>
               <span v-if="hostMissingRequired(h).length" class="deploy-var-missing">必填未填</span>
               <el-button size="small" text type="primary" @click="resetHostParams(h.id)">重置本机</el-button>
             </div>
             <div class="deploy-host-var-fields">
-              <div class="deploy-host-var-field" v-for="v in tplVisibleVars" :key="v.name">
+              <div class="deploy-host-var-field" v-for="v in visibleVars(h.id)" :key="v.name">
                 <label :title="v.name">{{v.label || v.name}}<b v-if="v.required">*</b></label>
                 <!-- 平台 MySQL 连接（type=mysql）：统一组件只选连接 ID，地址/端口/账号/密码
                      由后端在渲染期按连接展开，前端不落任何派生值。 -->
                 <mysql-conn-select v-if="v.type==='mysql'" :model-value="hostMySQLPick(h)" :conns="mysqlConns" :loading="mysqlConnsLoading" @change="val => onHostMySQLPick(h, v, val)" />
                 <el-input v-else-if="hostMySQLConn(h) && mysqlDerivedVars.includes(v.name)" size="small" :model-value="mysqlConnHint(h, v.name)" disabled />
+                <el-switch v-else-if="v.type==='bool'"
+                  :model-value="isBoolOn(hostParamValue(h.id, v))"
+                  @change="val => onBoolParam(h.id, v, val)" />
                 <el-select v-else-if="v.type==='select'" size="small" :teleported="false"
                   :model-value="hostParamValue(h.id, v)" @change="val => onHostParamInput(h.id, v, val)">
                   <el-option v-for="o in varOptions(v)" :key="o.value" :label="o.label" :value="o.value" />
                 </el-select>
-                <el-input v-else size="small" :model-value="hostParamValue(h.id, v)" @input="val => onHostParamInput(h.id, v, val)" :placeholder="v.default || '继承默认'" />
+                <el-input v-else size="small" :type="v.type==='password' ? 'password' : 'text'" :model-value="hostParamValue(h.id, v)" @input="val => onHostParamInput(h.id, v, val)" :show-password="v.type==='password'" :placeholder="v.type==='password' ? '留空自动生成' : (v.default || '继承默认')" />
                 <span v-if="v.type==='mysql'" class="deploy-var-hint">{{ hostMySQLConn(h) ? '地址与管理员账号由该连接带出，密码部署时注入；平台会自动建库、建账号并初始化' : '手动填写地址与管理员账密即可，平台会自动建库、建账号并初始化' }}</span>
               </div>
             </div>
@@ -218,6 +223,14 @@ window.DeployPage = {
       <el-table-column label="开始时间" width="170">
         <template #default="{row}"><span class="mono" style="font-size:12px;color:var(--text-faint)">{{formatTime(row.created_at)}}</span></template>
       </el-table-column>
+      <!-- 只有失败/部分成功的记录给重跑入口：点开即用原任务的模板、主机与变量回填向导 -->
+      <el-table-column label="操作" width="104" align="right">
+        <template #default="{row}">
+          <el-button v-if="canRerun(row)" size="small" text type="primary" :loading="rerunLoading"
+            @click.stop="openRerun(row)">重新运行</el-button>
+          <span v-else class="faint" style="font-size:12px">—</span>
+        </template>
+      </el-table-column>
     </el-table>
     <div v-if="!tasksLoading && !tasks.length" class="empty-state"><p>暂无执行记录</p></div>
   </div>
@@ -228,6 +241,8 @@ window.DeployPage = {
       <span class="deploy-drawer-meta-tpl">{{recordMeta.template_name || '模板未记录'}}</span>
       <el-tag :type="taskTagType(recordMeta.status)" size="small">{{taskStatusLabel(recordMeta.status)}}</el-tag>
       <span v-if="recordMeta.created_at" class="mono faint deploy-drawer-meta-time">{{formatTime(recordMeta.created_at)}}</span>
+      <el-button v-if="canRerun(recordMeta)" class="deploy-rerun-btn" size="small" type="primary" plain
+        :loading="rerunLoading" @click="openRerun(recordMeta)">重新运行</el-button>
     </div>
     <div v-if="recordHosts.length" class="deploy-drawer-hostlist">
       <div class="deploy-drawer-host" v-for="h in recordHosts" :key="h.id">
@@ -272,6 +287,10 @@ window.DeployPage = {
       // 模板声明的离线资产：平台本地有就部署时分发到目标机，缺失时目标机现场下载兜底
       assetCheck: [], assetCheckBusy: false, assetPending: null,
       tasks: [], tasksLoading: false,
+      // 失败记录重新运行：rerunFrom=源任务 ID（>0 表示当前向导是回填态）
+      rerunFrom: 0, rerunMissing: 0, rerunPickFailed: false, rerunLoading: false,
+      // hostsAll=true 表示主机列表是按重跑需要拉的「全量（含离线）」，关闭向导后要退回在线列表
+      hostsAll: false,
       // 执行记录抽屉
       drawerVisible: false, recordMeta: null, recordHosts: [], recordLogs: [], logFilter: '',
       sseLog: null, setupSse: null, logAutoScroll: true
@@ -279,7 +298,7 @@ window.DeployPage = {
   },
   computed: {
     tplCategoryOrder() {
-      return ['系统', '工具', '数据库', '可视化', '消息队列', '配置注册中心', '监控', '其他', '未分类']
+      return ['系统', '工具', '数据库', '可视化', '消息队列', '配置注册中心', '监控', 'Web·网关', '其他', '未分类']
     },
     tplCategories() {
       // 分类页签只反映当前执行目标下真实存在的分类，避免切到 K8s 后还留着「消息队列」这类空页签
@@ -316,11 +335,13 @@ window.DeployPage = {
       }
       if (this.hostFilter) {
         const kw = this.hostFilter.toLowerCase()
-        list = list.filter(h => (h.name||'').toLowerCase().includes(kw) || (h.ip||'').toLowerCase().includes(kw) || (h.tag||'').toLowerCase().includes(kw))
+        list = list.filter(h => window.hostMatchesKeyword ? window.hostMatchesKeyword(h, kw) : ((h.name||'').toLowerCase().includes(kw) || (h.ip||'').toLowerCase().includes(kw) || (h.tag||'').toLowerCase().includes(kw)))
       }
       return this.sortHostList(list, this.hostSort)
     },
     selectedHosts() { return this.hosts.filter(h => this.selectedHostIds.has(h.id)) },
+    // 可勾选的主机：离线的不给选（连不上，部署必然失败），未验证的可以——刚建的主机就是这种情况
+    selectableHosts() { return this.filteredHosts.filter(h => h.status !== 'offline') },
     hasTplVars() { return this.tplVisibleVars.length > 0 },
     // 当前模板是否 K8s 目标：决定第二步的语义（选控制面 vs 选主机）
     isK8sTarget() { return !!this.selectedTemplate && this.selectedTemplate.target === 'k8s' },
@@ -348,6 +369,17 @@ window.DeployPage = {
       return this.missingHosts.length === 0
     },
     runningCount() { return this.tasks.filter(t => t.status === 'running').length },
+    // 回填提示：说清楚「勾了哪些主机、为什么、有没有拉不回来的主机」
+    rerunTip() {
+      if (!this.rerunFrom) return ''
+      const n = this.selectedHosts.length
+      let s = this.rerunPickFailed
+        ? '默认已勾选原任务中的 ' + n + ' 台失败主机'
+        : '原任务没有记录失败主机，已勾选全部 ' + n + ' 台主机'
+      s += '，变量与自定义配置均按原值回填'
+      if (this.rerunMissing) s += '；另有 ' + this.rerunMissing + ' 台主机已从台账删除，无法回填'
+      return s + '。可直接开始部署，也可调整后再跑。'
+    },
     filteredLogs() {
       if (!this.logFilter) return this.recordLogs
       const kw = this.logFilter.toLowerCase()
@@ -357,11 +389,22 @@ window.DeployPage = {
   mounted() { this.loadTasks(); this.connectSetup() },
   beforeUnmount() { this.closeDrawer(); this.closeSetup() },
   watch: {
-    // 进入第三步时若主机列表尚未加载则补拉（直接点步骤条的场景）
-    step(v) { if (v === 3 && !this.hostsLoaded && !this.hostsLoading) this.loadHosts() }
+    // 进入第三步时补拉主机列表与 MySQL 连接候选（直接点步骤条 / 重跑回填都会走到这里）。
+    // loadMySQLConns 自带 loading/loaded 幂等判断，重复进入不会重复请求。
+    step(v) {
+      if (v !== 3) return
+      this.loadHosts(true)
+      if (this.tplMySQLVar && !this.mysqlConnsLoaded) this.loadMySQLConns()
+    }
   },
   methods: {
     /* ===== 加载 ===== */
+    // 分类页签上的数量：口径与 filteredTemplates 的「执行目标」一致，不把 K8s 模板算进主机分类
+    tplCount(cat) {
+      const list = this.templates.filter(t => (t.target || 'host') === this.tplTarget)
+      if (cat === '全部') return list.length
+      return list.filter(t => (t.category || '未分类') === cat).length
+    },
     async loadTemplates() {
       if (this.tplLoading || this.tplLoaded) return
       this.tplLoading = true
@@ -391,11 +434,16 @@ window.DeployPage = {
         this.assetCheck = []
       }
     },
-    async loadHosts() {
-      if (this.hostsLoading || this.hostsLoaded) return
+    // force=true：每次进向导都重新拉一次。主机是在别的页面新增的，缓存一份会漏掉
+    // 「刚建完主机切过来」的情况（用户明确要求每次进入都取）。
+    async loadHosts(force) {
+      if (this.hostsLoading) return
+      if (this.hostsLoaded && !force) return
       this.hostsLoading = true
       try {
-        const r = await api.get('/hosts', { params: { page: 1, page_size: 200, status: 'online' } })
+        // 不再按 status=online 过滤：刚新增的主机是「未验证」，被过滤掉就等于「没拉到」。
+        // 全量返回，离线主机在列表里置灰不可选（见 selectableHosts）
+        const r = await api.get('/hosts', { params: { all: 1 } })
         if (r.code === 0) { this.hosts = r.data?.list || []; this.hostsLoaded = true }
       } catch (e) { /* */ } finally { this.hostsLoading = false }
     },
@@ -403,16 +451,96 @@ window.DeployPage = {
       this.tasksLoading = true
       try { const r = await api.get('/deploy/tasks', { params: { page: 1, page_size: 20 } }); if (r.code === 0) this.tasks = r.data?.list || [] } catch (e) { /* */ } finally { this.tasksLoading = false }
     },
+    /* ===== 失败记录重新运行：读原任务配置回填向导 =====
+       重跑不覆盖原记录，仍走 /deploy/run 新建一条执行记录：
+       原任务的失败现场与日志保留，重跑结果独立可回溯。 */
+    canRerun(row) { return !!row && (row.status === 'failed' || row.status === 'partial') },
+    // 重跑要带回原任务里的全部主机，包括此刻离线/未验证的（普通新建只看在线主机）
+    async loadRerunHosts() {
+      this.hostsLoading = true
+      try {
+        // 重跑要带回「此刻离线/未验证」的主机，所以不带 status 过滤，取全量
+        const r = await api.get('/hosts', { params: { all: 1 } })
+        if (r.code === 0) { this.hosts = r.data?.list || []; this.hostsLoaded = true; this.hostsAll = true }
+      } catch (e) { /* 拉取失败就沿用现有列表，缺失主机会在提示里说明 */ } finally { this.hostsLoading = false }
+    },
+    async openRerun(row) {
+      if (!row || !row.id || this.rerunLoading || this.deploying) return
+      this.rerunLoading = true
+      try {
+        const r = await api.get('/deploy/tasks/' + row.id + '/rerun')
+        if (r.code !== 0) { ElMessage.error(r.message || '读取原任务配置失败'); return }
+        const d = r.data || {}
+        await this.loadTemplates()
+        const tpl = this.templates.find(t => t.id === d.template_id)
+        if (!tpl) { ElMessage.error('原模板已被删除，无法重新运行'); return }
+        await this.loadRerunHosts()
+
+        // 原任务主机按台账现状过滤：已删除的主机无凭据可用，只能计数提示
+        const known = new Set(this.hosts.map(h => h.id))
+        const ids = []
+        let missing = 0
+        ;(d.hosts || []).forEach(h => {
+          if (!known.has(h.host_id)) { missing++; return }
+          ids.push(h.host_id)
+        })
+        if (!ids.length) { ElMessage.error('原任务的主机已不在台账中，无法重新运行'); return }
+
+        const failed = new Set(d.failed_host_ids || [])
+        const failedIds = ids.filter(id => failed.has(id))
+        const pick = failedIds.length ? failedIds : ids
+
+        // 变量：后端已按模板声明过滤，直接整份回填（含模板默认值，界面上能直接看到当时用的值）
+        const hp = {}
+        ;(d.hosts || []).forEach(h => {
+          if (!known.has(h.host_id)) return
+          const p = h.params || {}
+          if (Object.keys(p).length) hp[h.host_id] = { ...p }
+        })
+        const hc = {}
+        Object.keys(d.host_configs || {}).forEach(hid => {
+          const m = d.host_configs[hid] || {}
+          if (Object.keys(m).length) hc[hid] = { ...m }
+        })
+
+        this.closeDrawer()
+        this.selectedTemplateId = tpl.id
+        this.selectedTemplate = tpl
+        this.tplTarget = tpl.target || 'host'
+        this.tplCat = '全部'
+        this.tplFilter = ''
+        this.hostParams = hp
+        this.taskConfigs = { ...(d.configs || {}) }
+        this.hostConfigs = hc
+        this.selectedHostIds = new Set(pick)
+        this.hostFilter = ''
+        this.hostTagFilter = []
+        // 连接列表可能已变化（原任务引用的连接被改过/删过），重跑前重新拉一次
+        this.mysqlConns = []
+        this.mysqlConnsLoaded = false
+        this.rerunFrom = d.task_id || row.id
+        this.rerunMissing = missing
+        this.rerunPickFailed = failedIds.length > 0
+        this.wizardVisible = true
+        this.goStep(3) // 直接落在变量页：回填值一眼可见，也可「上一步」改主机
+      } catch (e) {
+        ElMessage.error(e.response?.data?.message || '读取原任务配置失败')
+      } finally {
+        this.rerunLoading = false
+      }
+    },
     toggleHostSortOrder() { this.hostSort = { ...this.hostSort, order: this.hostSort.order === 'asc' ? 'desc' : 'asc' } },
     sortHostList(list, sort) {
       const desc = sort.order === 'desc'
       const cmp = sort.field === 'ip' ? cmpHostIP : cmpHostName
       return [...list].sort((a, b) => desc ? cmp(b, a) : cmp(a, b))
     },
+    hostLabel(h) { return window.hostDisplayName ? window.hostDisplayName(h) : (h?.name || '') },
     toggleHost(id) { const s = new Set(this.selectedHostIds); s.has(id) ? s.delete(id) : s.add(id); this.selectedHostIds = s },
     toggleSelectAll() {
-      if (this.selectedHosts.length === this.filteredHosts.length) { this.selectedHostIds = new Set() }
-      else { this.selectedHostIds = new Set(this.filteredHosts.map(h => h.id)) }
+      // 全选只覆盖「可勾选」的：离线主机勾上了部署也会失败，留着只会制造无效任务
+      if (this.selectedHosts.length === this.selectableHosts.length && this.selectableHosts.length) { this.selectedHostIds = new Set() }
+      else { this.selectedHostIds = new Set(this.selectableHosts.map(h => h.id)) }
     },
     /* ===== 逐主机变量 ===== */
     // —— 平台 MySQL 连接（变量 type=mysql）——
@@ -420,7 +548,7 @@ window.DeployPage = {
       if (this.mysqlConnsLoading || this.mysqlConnsLoaded) return
       this.mysqlConnsLoading = true
       try {
-        const r = await api.get('/mysql', { params: { page: 1, page_size: 200 } })
+        const r = await api.get('/mysql', { params: { all: 1 } })
         if (r.code === 0) { this.mysqlConns = r.data?.list || []; this.mysqlConnsLoaded = true }
       } catch (e) { /* 接口不可用时退回手动填写 */ } finally { this.mysqlConnsLoading = false }
     },
@@ -446,24 +574,61 @@ window.DeployPage = {
       if (hp && Object.prototype.hasOwnProperty.call(hp, v.name)) return hp[v.name]
       return v.default || ''
     },
+    // 变量可见性：模板可声明 show_if（如 registry_type=eureka 时才需要 eureka_url）。
+    // 逐主机判断——同一任务里两台机器可以选不同的注册中心；未声明 show_if 的模板恒为可见（存量模板行为不变）。
+    varShown(v, hostId) {
+      const c = v.show_if
+      if (!c || !c.field) return true
+      const vars = (this.selectedTemplate && this.selectedTemplate.variables) || []
+      const ctrl = vars.find(x => x.name === c.field)
+      const cur = String(ctrl ? this.hostParamValue(hostId, ctrl) : '').trim()
+      if (Array.isArray(c.in) && c.in.length) return c.in.map(String).includes(cur)
+      if (c.eq != null && c.eq !== '') return cur === String(c.eq)
+      if (c.ne != null && c.ne !== '') return cur !== String(c.ne)
+      return true
+    },
+    visibleVars(hostId) { return this.tplVisibleVars.filter(v => this.varShown(v, hostId)) },
+    // 控制字段变化后清掉不再适用的隐藏值：避免切到 eureka 后旧的 nacos 地址/密码仍留在参数里被渲染进脚本
+    clearHiddenParams(hostId, ctrlName) {
+      const vars = (this.selectedTemplate && this.selectedTemplate.variables) || []
+      const deps = vars.filter(v => v.show_if && v.show_if.field === ctrlName)
+      if (!deps.length) return
+      const cur = { ...(this.hostParams[hostId] || {}) }
+      let dirty = false
+      deps.forEach(v => {
+        if (this.varShown(v, hostId)) return
+        if (Object.prototype.hasOwnProperty.call(cur, v.name)) { delete cur[v.name]; dirty = true }
+      })
+      if (dirty) this.hostParams = { ...this.hostParams, [hostId]: cur }
+    },
     // 下拉变量的选项：允许 ["db","file"]，也允许 [{value,label}]
     varOptions(v) {
       return (v.options || []).map((o) => (typeof o === 'string' ? { label: o, value: o } : { label: o.label || o.value, value: o.value }))
     },
-    // 该主机缺失的必填变量名列表（选了平台 MySQL 连接时，地址/管理员凭据由连接带出，不再要求手填）
+    // 该主机缺失的必填变量名列表：被 show_if 隐藏的字段不算缺（选 eureka 时不要求 nacos_addr）；
+    // 选了平台 MySQL 连接时，地址/管理员凭据由连接带出，也不要求手填。
     hostMissingRequired(h) {
       if (!this.hasTplVars) return []
       const conn = this.hostMySQLConn(h)
       return (this.selectedTemplate.variables || [])
-        .filter(v => v.required && String(this.hostParamValue(h.id, v)).trim() === '')
+        .filter(v => v.required && this.varShown(v, h.id) && String(this.hostParamValue(h.id, v)).trim() === '')
         .filter(v => !(conn && this.mysqlDerivedVars.includes(v.name)))
         .map(v => v.label || v.name)
+    },
+    // bool 开关：统一落 true/false；兼容模板里历史 yes/no 默认值的回显
+    isBoolOn(val) {
+      const s = String(val == null ? '' : val).trim().toLowerCase()
+      return s === 'true' || s === 'yes' || s === '1' || s === 'on'
+    },
+    onBoolParam(hostId, v, on) {
+      this.onHostParamInput(hostId, v, on ? 'true' : 'false')
     },
     onHostParamInput(hostId, v, val) {
       const cur = this.hostParams[hostId] ? { ...this.hostParams[hostId] } : {}
       if (val === '' || val == null) delete cur[v.name]
       else cur[v.name] = val
       this.hostParams = { ...this.hostParams, [hostId]: cur }
+      this.clearHiddenParams(hostId, v.name)
     },
     resetHostParams(hostId) {
       if (!this.hostParams[hostId]) return
@@ -473,7 +638,8 @@ window.DeployPage = {
     copyFirstToAll() {
       const first = this.selectedHosts[0]; if (!first) return
       const src = {}
-      ;(this.selectedTemplate.variables || []).forEach(v => { src[v.name] = this.hostParamValue(first.id, v) })
+      // 只复制首台「当前适用」的变量：被 show_if 隐藏的字段留空回落默认，避免带出别人的注册中心参数
+      this.visibleVars(first.id).forEach(v => { src[v.name] = this.hostParamValue(first.id, v) })
       const next = { ...this.hostParams }
       this.selectedHosts.forEach(h => { if (h.id !== first.id) next[h.id] = { ...src } })
       this.hostParams = next
@@ -505,6 +671,7 @@ window.DeployPage = {
     },
     /* ===== 新建任务向导 ===== */
     openWizard() {
+      this.resetWizard() // 兜底：关闭动画未走完又点开时，丢弃上一次向导的残留选择
       this.loadTemplates()
       this.wizardVisible = true
     },
@@ -555,13 +722,17 @@ window.DeployPage = {
       } catch (e) { ElMessage.error('下载失败') } finally { this.assetCheckBusy = false }
     },
     goStep(n) {
-      if (n >= 2) this.loadHosts() // 主机列表懒加载（已加载则跳过）
-      if (n >= 3 && this.tplMySQLVar) this.loadMySQLConns() // MySQL 连接候选只在需要时取
+      if (n >= 2) this.loadHosts(true) // 主机列表：每次进向导都重新取（不是懒加载）
+      // MySQL 连接候选只在需要时取；务必独立成行——之前和上一句挤在一行，被行注释吞掉，
+      // 表现为「MySQL 连接」下拉里只剩「手动填写地址」，平台已存的连接一个都不出现。
+      if (n >= 3 && this.tplMySQLVar) this.loadMySQLConns()
       if (n >= 3 && this.tplAssets.length) this.checkAssets() // 资产就绪状态同样进第 3 步再查
       this.step = n
     },
     /* ===== 向导重置 / 部署 ===== */
     resetWizard() {
+      // 关闭动画期间又被「重新运行」重新打开（wizardVisible 已置 true）：不能把回填状态清掉
+      if (this.wizardVisible) return
       this.step = 1
       this.selectedTemplateId = null
       this.selectedTemplate = null
@@ -572,6 +743,9 @@ window.DeployPage = {
       this.selectedHostIds = new Set()
       this.hostFilter = ''
       this.hostTagFilter = []
+      this.rerunFrom = 0; this.rerunMissing = 0; this.rerunPickFailed = false
+      // 重跑为了带回离线主机拉的是全量列表；关闭后退回「仅在线」口径，新建任务不受影响
+      if (this.hostsAll) { this.hostsAll = false; this.hosts = []; this.hostsLoaded = false }
     },
     /* ===== 部署（新建任务 → 新执行记录） ===== */
     async confirmDeploy() {

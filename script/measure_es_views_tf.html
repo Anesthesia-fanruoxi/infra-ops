@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>ES 数据视图 · 时间字段候选 渲染台</title>
+<link rel="stylesheet" href="../template/static/vendor/element-plus.css">
+<link rel="stylesheet" href="../template/static/style.css">
+<style>
+  body { margin: 0; background: #F5F7FA; }
+  #out { position: fixed; left: 8px; bottom: 8px; z-index: 99999; margin: 0; padding: 8px 10px;
+         background: #fff; border: 1px solid #E5E7EB; border-radius: 6px; font: 12px/1.5 monospace;
+         white-space: pre-wrap; max-width: 760px; max-height: 52vh; overflow: auto; color: #1F2937; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<pre id="out">running…</pre>
+<script src="../template/static/vendor/vue.global.prod.js"></script>
+<script src="../template/static/vendor/element-plus.min.js"></script>
+<script src="../template/static/vendor/element-plus-icons-vue.min.js"></script>
+<script src="../template/static/vendor/element-plus-zh-cn.min.js"></script>
+<script src="../template/static/pages/es_views.js"></script>
+<script>
+// 单组件渲染台：挂「ES 数据视图 tab」，分别走「新建」与「编辑」抽屉，点「获取」看时间字段候选。
+// 口径（用户 2026-12-08 确认）：探测用右侧第一个匹配索引是对的；
+// 问题只在新建时把候选第一个自动填进表单 —— 必须由用户自己选。
+// 参数：?mode=edit    走编辑抽屉（回填已有时间字段）
+//       ?legacy=true 注入修复前行为（探测后自动选第一个）→ 「未自动选中」必须翻红
+//       ?single=true 候选只有一个 → 仍然不得自动选中
+//       ?clean=true  藏掉左下角结论面板，方便截图
+var QS = new URLSearchParams(location.search)
+if (QS.get('clean') === 'true') {
+  var stc = document.createElement('style')
+  stc.textContent = '#out { display: none !important; }'
+  document.head.appendChild(stc)
+}
+
+var MODE = QS.get('mode') === 'edit' ? 'edit' : 'create'
+var EXISTING = 'event_time'
+var CANDS = QS.get('single') === 'true' ? ['@timestamp'] : ['@timestamp', 'event_time', 'created_at']
+var FIRST_INDEX = 'logs-2026.12.01'
+
+var VIEW_ROW = { id: 7, name: 'logs-view', index_pattern: 'logs-*', time_field: EXISTING,
+  field_count: 12, sync_status: 'idle', sync_error: '', synced_at: '2026-12-08 10:00:00' }
+
+window.__CALLS__ = []
+
+function route(method, url, body) {
+  window.__CALLS__.push(method + ' ' + url + (body ? ' ' + JSON.stringify(body) : ''))
+  if (method === 'GET' && /\/es\/\d+\/views$/.test(url)) return { code: 0, data: [VIEW_ROW] }
+  if (method === 'GET' && /\/es\/\d+\/indices$/.test(url))
+    return { code: 0, data: { total: 2, list: [{ index: FIRST_INDEX }, { index: 'logs-2026.12.02' }] } }
+  if (method === 'POST' && /\/index-pattern\/probe$/.test(url))
+    return { code: 0, data: { indices: [FIRST_INDEX], aliases: [], data_streams: [], docs_count: 100,
+      time_fields: CANDS, fields: [], field_count: 0, truncated: false } }
+  return { code: 1, msg: '未桩住的请求 ' + method + ' ' + url }
+}
+
+window.api = {
+  get: function (url) { return Promise.resolve(route('GET', url)) },
+  post: function (url, body) { return Promise.resolve(route('POST', url, body)) },
+  put: function (url, body) { return Promise.resolve(route('PUT', url, body)) },
+  delete: function (url) { return Promise.resolve(route('DELETE', url)) }
+}
+
+var app = Vue.createApp(window.EsViewsTab, { conn: { id: 1, name: '测试集群' } })
+app.use(ElementPlus)
+app.use(ElementPlusIconsVue)
+var vm = app.mount('#app')
+
+// ?legacy=true：忠实回退修复前的行为（探测完把候选第一个自动填进表单）
+if (QS.get('legacy') === 'true') {
+  var orig = vm.fetchTimeFields.bind(vm)
+  vm.fetchTimeFields = async function () {
+    await orig()
+    if (!this.form.time_field && this.timeFields.length) this.form.time_field = this.timeFields[0]
+  }
+}
+
+// 走真实链路：新建 openWizard() / 编辑 openEdit(row)，等右侧索引列表回来（约 1s）再点「获取」
+if (MODE === 'edit') vm.openEdit(VIEW_ROW)
+else { vm.openWizard(); vm.form.index_pattern = 'logs-*' }
+setTimeout(function () { vm.fetchTimeFields() }, 1100)
+
+setTimeout(function () {
+  var L = []
+  var sel = document.querySelector('.es-view-create-left .es-tf-row .el-select')
+  var inp = document.querySelector('.es-view-create-left .es-tf-row .el-input')
+  var hints = Array.prototype.map.call(
+    document.querySelectorAll('.es-view-create-left .es-qc-hint'), function (n) { return n.textContent.trim() })
+  var tfHint = hints.filter(function (t) { return /候选|date 字段|「获取」/.test(t) })[0] || ''
+  var probeCalls = window.__CALLS__.filter(function (c) { return /index-pattern\/probe/.test(c) })
+
+  L.push('== 状态（' + MODE + '） ==')
+  L.push('抽屉已开 = ' + (document.querySelector('.el-drawer') ? 'YES' : 'NO'))
+  L.push('候选 timeFields = ' + JSON.stringify(vm.timeFields))
+  L.push('表单 time_field = ' + JSON.stringify(vm.form.time_field))
+  L.push('')
+  L.push('== 断言 ==')
+  var expectCount = MODE === 'edit' ? CANDS.length : CANDS.length
+  var okCands = vm.timeFields.length === expectCount
+  L.push((okCands ? '[PASS] ' : '[FAIL] ') + '候选全部列出：期望 ' + expectCount + ' 个，实得 ' + vm.timeFields.length + ' 个')
+  var okProbeFirst = probeCalls.some(function (c) { return c.indexOf('"index_pattern":"' + FIRST_INDEX + '"') >= 0 })
+  L.push((okProbeFirst ? '[PASS] ' : '[FAIL] ') + '探测用第一个匹配索引：' + (probeCalls[0] || '（未发探测）'))
+  var okSelect = !!sel && !inp
+  L.push((okSelect ? '[PASS] ' : '[FAIL] ') + '有候选时渲染下拉（el-select）：sel=' + !!sel + ' input=' + !!inp)
+  if (MODE === 'edit') {
+    var okKeep = vm.form.time_field === EXISTING
+    L.push((okKeep ? '[PASS] ' : '[FAIL] ') + '编辑回填不被覆盖：期望 ' + EXISTING + '，实得 ' + JSON.stringify(vm.form.time_field))
+    var okHint2 = /候选/.test(tfHint)
+    L.push((okHint2 ? '[PASS] ' : '[FAIL] ') + '编辑态提示候选可改：' + JSON.stringify(tfHint))
+  } else {
+    var okNoAuto = vm.form.time_field === ''
+    L.push((okNoAuto ? '[PASS] ' : '[FAIL] ') + '新建不自动选中：期望空，实得 ' + JSON.stringify(vm.form.time_field))
+    var okHint = /选择其中一个/.test(tfHint)
+    L.push((okHint ? '[PASS] ' : '[FAIL] ') + '提示要求用户自己选：' + JSON.stringify(tfHint))
+    var okBlocked = vm.canSubmit === false
+    L.push((okBlocked ? '[PASS] ' : '[FAIL] ') + '未选时间字段时禁止提交：canSubmit=' + vm.canSubmit)
+    vm.form.name = 'logs-test'
+    vm.form.time_field = CANDS[CANDS.length > 1 ? 1 : 0]
+    L.push((vm.canSubmit ? '[PASS] ' : '[FAIL] ') + '选中候选后可提交：canSubmit=' + vm.canSubmit)
+  }
+
+  var fails = L.filter(function (s) { return s.indexOf('[FAIL]') >= 0 })
+  L.push('')
+  L.push('注入 = ' + (QS.get('legacy') === 'true' ? '修复前行为（自动选第一个）'
+    : QS.get('single') === 'true' ? '单候选' : '多候选'))
+  L.push('结论 = ' + (fails.length ? ('FAIL(' + fails.length + ')') : 'ALL PASS'))
+
+  document.getElementById('out').textContent = L.join('\n')
+  document.title = 'tf:' + (fails.length ? 'fail' : 'pass') + '|n:' + vm.timeFields.length
+}, 1700)
+</script>
+</body>
+</html>

@@ -29,6 +29,7 @@ import (
 	linuxpatchapi "infra-ops/api/tool/linuxpatch"
 	metricsapi "infra-ops/api/tool/metrics"
 	mysqlapi "infra-ops/api/tool/mysql"
+	k8s "infra-ops/api/tool/k8s"
 	nacosapi "infra-ops/api/tool/nacos"
 	redisapi "infra-ops/api/tool/redis"
 	regapi "infra-ops/api/tool/registry"
@@ -93,14 +94,16 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 
 	// 业务接口（桌面单机模式，无鉴权）
 	protected := r.Group("/api")
+	k8s.Register(protected.Group("/k8s"), deps.CryptoService)
 
 	// 凭据管理
 	credRepo := repo.NewCredentialRepo()
-	credHandler := credential.NewHandler(credRepo, deps.CryptoService, deps.Bus)
+	credHandler := credential.NewHandler(credRepo, deps.CryptoService, deps.Bus, auditRepo)
 	cred := protected.Group("/credentials")
 	{
 		cred.GET("", credHandler.List)
 		cred.GET("/generate-key", credHandler.GenerateKey)
+		cred.GET("/:id/secret", credHandler.Reveal)
 		cred.POST("", credHandler.Create)
 		cred.PUT("/:id", credHandler.Update)
 		cred.DELETE("/:id", credHandler.Delete)
@@ -154,6 +157,8 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 	protected.POST("/deploy/run", deployTaskHandler.Run)
 	protected.GET("/deploy/tasks", deployTaskHandler.Tasks)
 	protected.GET("/deploy/tasks/:id", deployTaskHandler.TaskDetail)
+	// 重新运行：读取原任务配置回填向导（只读，不产生新任务）
+	protected.GET("/deploy/tasks/:id/rerun", deployTaskHandler.Rerun)
 
 	// 任务编排
 	orchRepo := repo.NewOrchestrationRepo()
@@ -170,6 +175,8 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 		orch.POST("/:id/run", orchHandler.Run)
 	}
 	protected.GET("/orchestration/runs/:id", orchHandler.RunsDetail)
+	// 重跑失败步骤：原地复用同一条运行，已成功的单元由引擎自动跳过
+	protected.POST("/orchestration/runs/:id/rerun", orchHandler.Rerun)
 
 	// 套件部署
 	stackHandler := stack.NewStackHandler(repo.NewStackRepo(), deployRepo, hostRepo, credRepo,
@@ -436,13 +443,14 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 	}
 
 	// 工具-Nacos：连接、命名空间、配置查看 / 发布 / 删除（写操作由审计中间件留痕）
-	nacosHandler := nacosapi.NewHandler(repo.NewNacosRepo(), deps.CryptoService)
+	nacosHandler := nacosapi.NewHandler(repo.NewNacosRepo(), deps.CryptoService, auditRepo)
 	nc := protected.Group("/nacos")
 	{
 		nc.GET("", nacosHandler.List)
 		nc.POST("", nacosHandler.Create)
 		nc.PUT("/:id", nacosHandler.Update)
 		nc.DELETE("/:id", nacosHandler.Delete)
+		nc.GET("/:id/detail", nacosHandler.Detail)
 		nc.GET("/:id/ping", nacosHandler.Ping)
 		nc.GET("/:id/namespaces", nacosHandler.Namespaces)
 		nc.GET("/:id/configs", nacosHandler.Configs)
@@ -525,6 +533,7 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 		hs.GET("/reports", hostsecHandler.ReportList)
 		// 列表页进入时一次拉回所有主机的最近采集摘要（避免逐台往返）
 		hs.GET("/latest", hostsecHandler.Latest)
+		hs.GET("/autostart", hostsecHandler.Autostart)
 		hs.GET("/report/detail", hostsecHandler.ReportDetail)
 		hs.POST("/ai", hostsecHandler.StartAI)
 		// 多主机融合分析：把同一批主机的报告合成一份集群视角报告（SSE）

@@ -126,22 +126,43 @@ func (h *orchHandler) Save(c *gin.Context) {
 		enabled = *req.Enabled
 	}
 	o := &model.Orchestration{Name: req.Name, Description: req.Description, ExecMode: "by_step", Enabled: enabled}
-	if id, _ := strconv.ParseInt(c.Param("id"), 10, 64); id > 0 {
+
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	var run *model.OrchestrationRun
+	if id > 0 {
 		o.ID = id
-		hasRun, herr := h.repo.HasRun(id)
-		if herr != nil {
-			resp.ErrHTTP(c, 500, resp.CodeInternal, "查询任务记录失败")
+		// 执行过的任务允许二次编辑，但已完成的步骤/主机锁定：只许追加步骤、追加主机
+		if err := h.validatePostRunEdit(id, req); err != nil {
+			resp.Fail(c, resp.CodeBadRequest, err.Error())
 			return
 		}
-		if hasRun {
-			resp.Fail(c, resp.CodeBadRequest, "已开始执行的任务记录不可编辑")
-			return
-		}
+		run, _ = h.repo.LatestRun(id)
 	}
 
-	steps := make([]model.OrchestrationStep, 0, len(req.Steps))
+	steps, svars := buildStepRows(req.Steps)
+
+	savedID, err := h.repo.Save(o, steps, svars)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			resp.Fail(c, resp.CodeConflict, "编排名称已存在")
+			return
+		}
+		resp.ErrHTTP(c, 500, resp.CodeInternal, "保存编排失败")
+		return
+	}
+	// 追加的步骤/主机要同步成运行里的 pending 明细，抽屉里才能看到「待执行」，
+	// 继续执行时引擎也只跑这些未成功的单元（已成功的自动跳过）。
+	if run != nil {
+		h.syncRunSteps(run.ID, savedID)
+	}
+	resp.OK(c, gin.H{"id": savedID})
+}
+
+// buildStepRows 把请求里的步骤转成落库结构；seq 由仓储按顺序 1..N 写入。
+func buildStepRows(reqs []orchStepReq) ([]model.OrchestrationStep, []model.OrchestrationStepVar) {
+	steps := make([]model.OrchestrationStep, 0, len(reqs))
 	svars := []model.OrchestrationStepVar{}
-	for i, sr := range req.Steps {
+	for i, sr := range reqs {
 		paramsJSON := mustJSONObj(sr.Params)
 		scopeJSON, _ := json.Marshal(deploy.DedupInt64(sr.HostIDs))
 		steps = append(steps, model.OrchestrationStep{
@@ -159,17 +180,213 @@ func (h *orchHandler) Save(c *gin.Context) {
 			svars = append(svars, model.OrchestrationStepVar{Seq: seq, HostID: hid, ParamsJSON: string(vj)})
 		}
 	}
+	return steps, svars
+}
 
-	savedID, err := h.repo.Save(o, steps, svars)
+// validatePostRunEdit 二次编辑的约束：已完成的东西一律不动，只允许在尾部追加。
+//
+//   - 已有步骤不能删除、不能换模板、不能移除已有主机（可追加主机）；
+//   - 已成功的主机（该步骤下 status=success 的单元）变量不可修改，继续执行时会被跳过。
+//
+// 未执行过的任务不做任何限制。
+func (h *orchHandler) validatePostRunEdit(orchID int64, req orchSaveReq) error {
+	hasRun, err := h.repo.HasRun(orchID)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			resp.Fail(c, resp.CodeConflict, "编排名称已存在")
-			return
+		return fmt.Errorf("查询任务记录失败")
+	}
+	if !hasRun {
+		return nil
+	}
+	run, err := h.repo.LatestRun(orchID)
+	if err != nil {
+		return fmt.Errorf("查询运行记录失败")
+	}
+	if run != nil && run.Status == "running" {
+		return fmt.Errorf("任务正在运行，暂不能修改步骤")
+	}
+	_, oldSteps, oldVars, err := h.repo.Get(orchID)
+	if err != nil {
+		return fmt.Errorf("查询编排失败")
+	}
+
+	// 已完成单元：seq -> host -> true；执行过的单元（含失败/跳过）：seq -> host -> true
+	completed := map[int]map[int64]bool{}
+	executedCell := map[int]map[int64]bool{}
+	executed := map[int]bool{}
+	if run != nil {
+		rows, rerr := h.repo.RunSteps(run.ID)
+		if rerr != nil {
+			return fmt.Errorf("查询运行明细失败")
 		}
-		resp.ErrHTTP(c, 500, resp.CodeInternal, "保存编排失败")
+		for _, r := range rows {
+			if r.Status != "pending" {
+				executed[r.Seq] = true
+				if executedCell[r.Seq] == nil {
+					executedCell[r.Seq] = map[int64]bool{}
+				}
+				executedCell[r.Seq][r.HostID] = true
+			}
+			if r.Status != "success" {
+				continue
+			}
+			if completed[r.Seq] == nil {
+				completed[r.Seq] = map[int64]bool{}
+			}
+			completed[r.Seq][r.HostID] = true
+		}
+	}
+
+	// 缩短步骤列表：只允许裁掉尾部「尚未执行」的新增步骤（典型场景：刚加错了一步）
+	if len(req.Steps) < len(oldSteps) {
+		for i := len(req.Steps); i < len(oldSteps); i++ {
+			if executed[oldSteps[i].Seq] {
+				return fmt.Errorf("第 %d 步已执行，不能删除", i+1)
+			}
+		}
+	}
+
+	varMap := map[int]map[int64]map[string]string{}
+	for _, sv := range oldVars {
+		m := map[string]string{}
+		_ = json.Unmarshal([]byte(sv.ParamsJSON), &m)
+		if varMap[sv.Seq] == nil {
+			varMap[sv.Seq] = map[int64]map[string]string{}
+		}
+		varMap[sv.Seq][sv.HostID] = m
+	}
+
+	// 保留的步骤按位置一一对应：不能换模板、不能移除已有主机、已完成主机变量不许改
+	keep := len(req.Steps)
+	if len(oldSteps) < keep {
+		keep = len(oldSteps)
+	}
+	for i := 0; i < keep; i++ {
+		old := oldSteps[i]
+		nw := req.Steps[i]
+		if nw.TemplateID != old.TemplateID {
+			return fmt.Errorf("第 %d 步已执行，不能更换模板", i+1)
+		}
+		var oldHosts []int64
+		_ = json.Unmarshal([]byte(old.HostScope), &oldHosts)
+		// 执行过的主机不能移除（成功会丢结果、失败会留下永不执行的脏明细）；
+		// 只登记过 pending 的新增主机可以删（随后会连 pending 明细一起清掉）。
+		required := make([]int64, 0, len(oldHosts))
+		for _, hid := range oldHosts {
+			if executedCell[old.Seq][hid] {
+				required = append(required, hid)
+			}
+		}
+		if !hostsCover(nw.HostIDs, required) {
+			return fmt.Errorf("第 %d 步已执行，已执行过的主机不能移除（可在该步骤追加主机）", i+1)
+		}
+		for _, hid := range oldHosts {
+			if completed[old.Seq][hid] {
+				oldV := varMap[old.Seq][hid]
+				newV := nw.HostVars[strconv.FormatInt(hid, 10)]
+				if !sameStringMap(oldV, newV) {
+					return fmt.Errorf("第 %d 步的主机 %s 已完成，变量不可修改", i+1, h.hostLabel(hid))
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (h *orchHandler) hostLabel(hostID int64) string {
+	if hh, err := h.hostRepo.GetByID(hostID); err == nil && hh != nil {
+		if hh.IP != "" {
+			return hh.IP
+		}
+		return hh.Name
+	}
+	return fmt.Sprintf("#%d", hostID)
+}
+
+// hostsCover all 是否包含 required 的全部元素。
+func hostsCover(all, required []int64) bool {
+	set := make(map[int64]bool, len(all))
+	for _, id := range all {
+		set[id] = true
+	}
+	for _, id := range required {
+		if !set[id] {
+			return false
+		}
+	}
+	return true
+}
+
+func sameStringMap(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// syncRunSteps 让运行明细与编排定义对齐：新增的「步骤×主机」补 pending，
+// 从定义里删掉的尾部新增步骤则清掉仍为 pending 的明细。已执行过的单元一律不动。
+func (h *orchHandler) syncRunSteps(runID, orchID int64) {
+	_, steps, _, err := h.repo.Get(orchID)
+	if err != nil || len(steps) == 0 {
 		return
 	}
-	resp.OK(c, gin.H{"id": savedID})
+	existing, err := h.repo.RunSteps(runID)
+	if err != nil {
+		return
+	}
+	type cellKey struct {
+		seq  int
+		host int64
+	}
+	keep := make(map[cellKey]bool, len(existing))
+	for _, st := range steps {
+		var ids []int64
+		_ = json.Unmarshal([]byte(st.HostScope), &ids)
+		for _, hid := range deploy.DedupInt64(ids) {
+			keep[cellKey{st.Seq, hid}] = true
+		}
+	}
+
+	have := make(map[cellKey]bool, len(existing))
+	delIDs := []int64{}
+	for _, r := range existing {
+		k := cellKey{r.Seq, r.HostID}
+		if r.Status == "pending" && !keep[k] {
+			delIDs = append(delIDs, r.RecID) // 尾部新增步骤被移除
+			continue
+		}
+		have[k] = true
+	}
+
+	rows := []model.OrchestrationRunStep{}
+	for _, st := range steps {
+		var ids []int64
+		_ = json.Unmarshal([]byte(st.HostScope), &ids)
+		for _, hid := range deploy.DedupInt64(ids) {
+			if have[cellKey{st.Seq, hid}] {
+				continue
+			}
+			name, ip := "", ""
+			if hh, herr := h.hostRepo.GetByID(hid); herr == nil && hh != nil {
+				name, ip = hh.Name, hh.IP
+			}
+			rows = append(rows, model.OrchestrationRunStep{
+				HostID: hid, HostName: name, HostIP: ip, Seq: st.Seq,
+				TemplateID: st.TemplateID, TemplateName: st.TemplateName,
+			})
+		}
+	}
+	if len(rows) == 0 && len(delIDs) == 0 {
+		return
+	}
+	if err := h.repo.SyncRunStepRows(runID, rows, delIDs); err != nil {
+		fmt.Printf("orchestration: 同步运行明细失败 run=%d: %v\n", runID, err)
+	}
 }
 
 func orSec(v int) int {
@@ -216,6 +433,45 @@ func (h *orchHandler) Run(c *gin.Context) {
 	}
 	go h.executeRun(id, runID)
 	resp.OK(c, gin.H{"started": true, "run_id": runID})
+}
+
+// Rerun POST /api/orchestration/runs/:id/rerun：只重跑失败（及被连带跳过）的单元。
+//
+// 原地复用同一条运行记录：已成功的单元保持 success，引擎不会执行它们，
+// 所以「已成功的自动跳过」是引擎的既有行为，不需要再复制一份运行记录。
+func (h *orchHandler) Rerun(c *gin.Context) {
+	runID, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	if runID <= 0 {
+		resp.Fail(c, resp.CodeBadRequest, "无效的运行 ID")
+		return
+	}
+	run, err := h.repo.GetRun(runID)
+	if err != nil {
+		resp.ErrHTTP(c, 500, resp.CodeInternal, "查询运行失败")
+		return
+	}
+	if run == nil {
+		resp.Fail(c, resp.CodeNotFound, "运行记录不存在")
+		return
+	}
+	reset, seqs, err := h.repo.PrepareRerun(runID)
+	if err != nil {
+		resp.Fail(c, resp.CodeBadRequest, err.Error())
+		return
+	}
+	// 同一 run 里新旧尝试的日志混在一起：按步骤写一条分界线，回溯时能一眼分开
+	if h.logRepo != nil {
+		rows := make([]model.OrchestrationRunLog, 0, len(seqs))
+		for _, seq := range seqs {
+			rows = append(rows, model.OrchestrationRunLog{Seq: seq, HostID: 0, HostIP: "",
+				Text: "===== 继续执行（已成功步骤自动跳过）====="})
+		}
+		if _, err := h.logRepo.AppendRunLogs(runID, rows); err != nil {
+			fmt.Printf("orchestration: 写重跑分界日志失败 run=%d: %v\n", runID, err)
+		}
+	}
+	go h.executeRun(run.OrchestrationID, runID)
+	resp.OK(c, gin.H{"started": true, "run_id": runID, "retry_cells": reset, "retry_steps": len(seqs)})
 }
 
 // createRun 同步创建运行记录（含 pending 步骤），返回 runID。

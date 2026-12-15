@@ -42,7 +42,7 @@ window.LinuxPatchPage = {
         @selection-change="onSelectionChange" row-key="id">
         <el-table-column type="selection" width="42" reserve-selection />
         <el-table-column label="主机" min-width="180">
-          <template #default="{row}"><span class="mono">{{row.name}}</span> <span class="mono faint">{{row.ip}}</span></template>
+          <template #default="{row}"><span class="mono">{{hostLabel(row)}}</span> <span class="mono faint">{{row.ip}}</span></template>
         </el-table-column>
         <el-table-column label="标签" width="120">
           <template #default="{row}"><span class="mono faint">{{row.tag || '—'}}</span></template>
@@ -314,9 +314,11 @@ window.LinuxPatchPage = {
       return this.hosts.filter(h => {
         if (this.tagFilter && String(h.tag || '').trim() !== this.tagFilter) return false
         if (!k) return true
-        return String(h.name || '').toLowerCase().includes(k) ||
+        return window.hostMatchesKeyword ? window.hostMatchesKeyword(h, k) : (
+          String(h.name || '').toLowerCase().includes(k) ||
           String(h.ip || '').toLowerCase().includes(k) ||
           String(h.tag || '').toLowerCase().includes(k)
+        )
       })
     },
     planHosts() {
@@ -445,6 +447,7 @@ window.LinuxPatchPage = {
   mounted() { this.loadHosts() },
   beforeUnmount() { this.stopPolling(); this.stopExecPolling() },
   methods: {
+    hostLabel(row) { return window.hostDisplayName ? window.hostDisplayName(row) : (row?.name || '') },
     fmtMs(ms) {
       if (!ms) return '0s'
       return ms < 1000 ? ms + 'ms' : (ms / 1000).toFixed(1) + 's'
@@ -460,7 +463,7 @@ window.LinuxPatchPage = {
     async loadHosts() {
       this.loadingHosts = true
       try {
-        const r = await api.get('/hosts', { params: { page: 1, page_size: 200 } })
+        const r = await api.get('/hosts', { params: { all: 1 } })
         if (r.code === 0) this.hosts = (r.data && r.data.list) || []
       } catch (e) { /* 拦截器已提示 */ } finally { this.loadingHosts = false }
     },

@@ -20,11 +20,22 @@ DB_USER="{{db_username}}"
 DB_PASS="{{db_password}}"
 CONSOLE_USER="{{console_user}}"
 CONSOLE_PASSWORD="{{console_password}}"
+SECRET_KEY="{{security_secret_key}}"
+# 留空即用官方默认密钥（与镜像内置配置一致，客户端不配置时也是这个值）；
+# 历史任务没有该变量时会渲染成字面量 {{...}}，同样退回默认值。
+case "${SECRET_KEY}" in ""|*"{{"*) SECRET_KEY="SeataSecretKey0c382ef121d778043159209298fd40bf3850a017";; esac
 PORT="{{port}}"
 CONSOLE_PORT="{{console_port}}"
 HOME_DIR="{{home_dir}}"
 IMAGE="{{image}}"
 JAVA_OPTS="{{java_opts}}"
+# 注册中心里登记的 IP（Seata 的 ContainerHelper 读环境变量 SEATA_IP）。
+# 不指定时 Seata 取容器自己的网卡地址（172.x），同一 bridge 网络里能用，
+# 但宿主机或别的机器上的客户端「发现了也连不上」；留空即用目标机 IP。
+REGISTRY_IP="{{registry_ip}}"
+case "${REGISTRY_IP}" in ""|*"{{"*) REGISTRY_IP="{{__ip}}";; esac
+# 极端情况：引擎没注入 __ip 时清空，交给 Seata 自己取地址，别把字面量写进 SEATA_IP
+case "${REGISTRY_IP}" in *"{{"*) REGISTRY_IP="";; esac
 CONTAINER=seata-server
 
 # 地址与端口由平台一处拆分（api/shared.ApplyMySQLConn）：{{db_host}} 是裸主机，{{db_port}} 是端口。
@@ -35,13 +46,54 @@ case "${REGISTRY_TYPE}" in eureka|nacos) ;; *) echo "registry_type 只支持 eur
 case "${STORE_MODE}" in db|file) ;; *) echo "store_mode 只支持 db / file"; exit 1;; esac
 case "${CONSOLE_PASSWORD}${DB_PASS}${NACOS_PASSWORD}" in *[\"\\]*) echo "密码不能包含双引号或反斜杠"; exit 1;; esac
 [ -n "${CONSOLE_USER}" ] && [ -n "${CONSOLE_PASSWORD}" ] || { echo "控制台账号密码不能为空"; exit 1; }
+# 密钥要原样写进 YAML 的明文标量，引号/反斜杠会破坏格式；空值则 seata 启动直接报占位符无法解析
+case "${SECRET_KEY}" in ""|*[\"\\]*) echo "安全密钥不能为空，且不能包含双引号或反斜杠"; exit 1;; esac
+# 注册 IP 留空表示用目标机 IP（上面已回退）；写成回环地址等于让客户端去连它自己
+if [ -n "${REGISTRY_IP}" ]; then
+  case "${REGISTRY_IP}" in
+    127.*|0.0.0.0) echo "对外注册 IP 不能是 127.x / 0.0.0.0：注册进注册中心后其他机器连不上"; exit 1;;
+    *[!0-9.]*) echo "对外注册 IP 必须是 IPv4 地址，如 192.168.6.80"; exit 1;;
+  esac
+fi
 
 EUREKA_URL="${EUREKA_URL%/}"
 NACOS_ADDR="${NACOS_ADDR%/}"
 
+# ==== 容器视角的地址归一 ====
+# 容器里的 127.0.0.1 / localhost 是容器自己，宿主机上的 Eureka / Nacos / MySQL 一律访问不到。
+# 而下面的 wait_tcp 预检是在宿主机上跑的（能通），所以这类错误不会在部署阶段暴露，
+# 只会在容器起来之后表现为「注册失败」「连不上数据库」——实测 Eureka 就是这么被坑的。
+HOST_IP="{{__ip}}"
+fix_loopback() {
+  # $1=当前值 $2=变量名（仅用于提示）; 命中回环则换成宿主机 IP，提示走 stderr 不污染取值
+  local v="$1" name="$2" n
+  case "${v}" in *127.0.0.1*|*localhost*|*0.0.0.0*) ;; *) printf '%s' "${v}"; return 0;; esac
+  n="${v//127.0.0.1/${HOST_IP}}"
+  n="${n//localhost/${HOST_IP}}"
+  n="${n//0.0.0.0/${HOST_IP}}"
+  [ "${n}" = "${v}" ] || echo "[地址] ${name}=${v} 是回环地址，容器内不可达，自动换成宿主机 IP：${n}" >&2
+  printf '%s' "${n}"
+}
+if [ -n "${HOST_IP}" ]; then
+  EUREKA_URL="$(fix_loopback "${EUREKA_URL}" eureka_url)"
+  NACOS_ADDR="$(fix_loopback "${NACOS_ADDR}" nacos_addr)"
+  MYSQL_HOST="$(fix_loopback "${MYSQL_HOST}" db_host)"
+fi
+
+# Eureka：Seata 把这个值原样塞给 Netflix 客户端（eureka.serviceUrl.default），
+# 必须是带协议的完整地址；客户端请求的是 {service-url}/apps/，缺 /eureka 会 404（表现为注册失败）。
+# 拼错的代价是「服务起来了但注册不上」，没有明显报错，所以在这里一次补齐。
+if [ -n "${EUREKA_URL}" ]; then
+  case "${EUREKA_URL}" in *://*) ;; *) EUREKA_URL="http://${EUREKA_URL}";; esac
+  case "${EUREKA_URL}" in */eureka|*/eureka/) ;; *) EUREKA_URL="${EUREKA_URL%/}/eureka/";; esac
+fi
+
 if [ "${REGISTRY_TYPE}" = "eureka" ] && [ -z "${EUREKA_URL}" ]; then
   echo "选择 Eureka 时必须填写地址 eureka_url（如 http://1.2.3.4:8761）"; exit 1
 fi
+# Nacos 的 server-addr 只认 host:port：带上 http:// 或路径（控制台地址整段粘过来）会注册失败
+case "${NACOS_ADDR}" in *://*) NACOS_ADDR="${NACOS_ADDR#*://}";; esac
+NACOS_ADDR="${NACOS_ADDR%%/*}"
 if [ "${REGISTRY_TYPE}" = "nacos" ] && [ -z "${NACOS_ADDR}" ]; then
   echo "选择 Nacos 时必须填写地址 nacos_addr（如 1.2.3.4:8848）"; exit 1
 fi
@@ -130,6 +182,9 @@ DB_BLOCK=""
 if [ "${STORE_MODE}" = "db" ]; then
   echo "校验 MySQL ${MYSQL_HOST}:${DB_PORT} ..."
   wait_tcp 10 "${MYSQL_HOST}" "${DB_PORT}" || { echo "无法连接 MySQL ${MYSQL_HOST}:${DB_PORT}，请确认地址、网络与防火墙"; exit 1; }
+  # 主目录必须提前建：下面要把官方表结构落到 ${HOME_DIR}/seata-schema.sql，
+  # 而原先只在 compose 之前 mkdir，新机器上目录不存在会直接 "No such file or directory"。
+  mkdir -p "${HOME_DIR}"
   cat > "${HOME_DIR}/seata-schema.sql" <<'SQLEOF'
 @@SEATA_SQL@@
 SQLEOF
@@ -195,6 +250,12 @@ spring:
   application:
     name: seata-server
 
+# seata-server 的 ServerRunner 直接注入 logging.file.path，缺这个键启动即
+# "Could not resolve placeholder" 退出；路径须与 compose 里 logs 的容器侧挂载点一致。
+logging:
+  file:
+    path: /root/logs/seata
+
 console:
   user:
     username: ${CONSOLE_USER}
@@ -205,6 +266,15 @@ seata:
     type: file
   registry:
 ${REGISTRY_BLOCK}
+  # Seata 2.x 的控制台鉴权（JwtTokenUtils 注入 seata.security.secretKey）强依赖这个键：
+  # 整份 application.yml 覆盖镜像内置配置后，少了这一段启动即
+  # "Could not resolve placeholder 'seata.security.secretKey'" 退出（Tomcat 已起、随后 cancel refresh）。
+  # 值沿用官方默认；客户端没配时也用它，两端一致才能握手，改动后控制台需重新登录。
+  security:
+    secretKey: ${SECRET_KEY}
+    tokenValidityInMilliseconds: 1800000
+    ignore:
+      urls: /,/**/*.css,/**/*.js,/**/*.html,/**/*.map,/**/*.svg,/**/*.png,/**/*.jpeg,/**/*.ico,/api/v1/auth/login,/version.json,/error
   store:
     mode: ${STORE_MODE}
 ${DB_BLOCK}
@@ -224,6 +294,9 @@ services:
       - "${CONSOLE_PORT}:7091"
     environment:
       JAVA_OPTS: "${JAVA_OPTS}"
+      # 注册中心里登记这个地址；不设时 Seata 会登记容器内网 IP（172.x），
+      # 同 bridge 网络的客户端能用，宿主机/其他机器上的客户端发现了也连不上。
+      SEATA_IP: "${REGISTRY_IP}"
     volumes:
       - ${HOME_DIR}/config/application.yml:/seata-server/resources/application.yml
       - ${HOME_DIR}/logs:/root/logs/seata
@@ -254,8 +327,19 @@ if [ "${READY}" != "1" ]; then
   exit 1
 fi
 
+# 就绪只代表 8091 端口通了：注册中心连不上时服务照样起得来，只是日志刷 registration failed、
+# 客户端永远发现不了它。不把这种情况当"部署成功"糊过去，至少留一条明确提示。
+if docker logs "${CONTAINER}" 2>&1 | grep -qiE "registration failed|register fail|failed to register|nacos.*(fail|error)"; then
+  echo "警告: Seata 已启动，但日志里出现注册失败 —— 请确认注册中心地址能从容器内访问（宿主机上 curl 通 ≠ 容器内通）"
+  if [ "${REGISTRY_TYPE}" = "eureka" ]; then
+    echo "      当前 eureka: ${EUREKA_URL}（容器在 bridge 网络里，回环地址与宿主机 localhost 都不行）"
+  else
+    echo "      当前 nacos: ${NACOS_ADDR}"
+  fi
+fi
+
 echo "Seata 已就绪: 事务端口 {{__ip}}:${PORT}  控制台 http://{{__ip}}:${CONSOLE_PORT}（账号 ${CONSOLE_USER} / ${CONSOLE_PASSWORD}）"
-echo "注册中心: ${REGISTRY_TYPE}  存储模式: ${STORE_MODE}"
+echo "注册中心: ${REGISTRY_TYPE}  对外注册地址: ${REGISTRY_IP:-容器自动获取}:${PORT}  存储模式: ${STORE_MODE}"
 if [ "${STORE_MODE}" = "db" ]; then
   echo "数据库: ${MYSQL_HOST}:${DB_PORT}/seata  账号 ${DB_USER} / ${DB_PASS}（权限限定在 seata.*）"
 fi

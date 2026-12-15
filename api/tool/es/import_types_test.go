@@ -2,7 +2,9 @@ package es
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestInferTypes(t *testing.T) {
@@ -129,6 +131,7 @@ func TestInferTypesTimestamp(t *testing.T) {
 		{"2026-10-14T00:00:27+08:00", "2026-10-14T01:00:00+08:00"},   // RFC3339
 		{"2026-10-14 00:00:27", "2026-10-14 01:00:00"},               // 空格分隔
 		{"2026-10-14 00:00:27,123", "2026-10-14 01:00:00,456"},       // logback 逗号小数
+		{"2026-10-14 00:00:27.818", "2026-10-14 01:00:00.123"},       // Spring 点分隔毫秒
 		{"02/Oct/2026:00:00:27 +0800", "02/Oct/2026:01:00:00 +0800"}, // nginx
 		{"2026-10-14", "2026-10-15"},                                 // 纯日期
 	}
@@ -180,5 +183,53 @@ func TestMappingDateCarriesFormat(t *testing.T) {
 	n := props["n"].(map[string]any)
 	if _, ok := n["format"]; ok {
 		t.Fatalf("非 date 字段不该带 format: %v", n)
+	}
+}
+
+// TestDateMappingCoversDotMillis 回归：Spring / Java 日志常见的点分隔毫秒
+// （2026-06-19 00:00:28.818）必须被 date 映射接受，否则整批 500 条会全被 ES 拒绝。
+func TestDateMappingCoversDotMillis(t *testing.T) {
+	if !strings.Contains(dateMappingFormat, "yyyy-MM-dd HH:mm:ss.SSS") {
+		t.Fatalf("date 映射缺少点分隔毫秒格式: %s", dateMappingFormat)
+	}
+	if !looksLikeDate("2026-06-19 00:00:28.818") {
+		t.Fatal("点分隔毫秒应判为日期")
+	}
+	if !looksLikeDate("2026-06-19 00:00:28,818") {
+		t.Fatal("逗号分隔毫秒应判为日期")
+	}
+}
+
+// TestCoerceDateToEpochMillis 时间字段统一转毫秒时间戳：
+// 不再依赖 ES 的 format 列表覆盖多少种写法，点 / 逗号毫秒、秒级 epoch 都要转成数字；
+// 解析不了的丢掉并回报，避免一个脏值让整条文档被 ES 拒绝。
+func TestCoerceDateToEpochMillis(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int64
+	}{
+		{"2026-06-19 00:00:28.818", time.Date(2026, 6, 19, 0, 0, 28, 818*int(time.Millisecond), time.UTC).UnixMilli()},
+		{"2026-06-19 00:00:28,818", time.Date(2026, 6, 19, 0, 0, 28, 818*int(time.Millisecond), time.UTC).UnixMilli()},
+		{"2026-10-14T00:00:27+08:00", time.Date(2026, 10, 14, 0, 0, 27, 0, time.FixedZone("", 8*3600)).UnixMilli()},
+		{"1718726428", 1718726428000},    // 10 位：秒
+		{"1718726428818", 1718726428818}, // 13 位：毫秒
+	}
+	for _, c := range cases {
+		doc := map[string]any{"ts": c.in}
+		if dropped := coerceDoc(doc, map[string]string{"ts": typeDate}); len(dropped) != 0 {
+			t.Fatalf("%q 不应被丢弃: %v", c.in, dropped)
+		}
+		got, ok := doc["ts"].(int64)
+		if !ok || got != c.want {
+			t.Fatalf("%q 应转成毫秒时间戳 %d，实际 %T %v", c.in, c.want, doc["ts"], doc["ts"])
+		}
+	}
+
+	doc := map[string]any{"ts": "not-a-date"}
+	if dropped := coerceDoc(doc, map[string]string{"ts": typeDate}); len(dropped) != 1 {
+		t.Fatalf("解析不了的时间应被丢弃并回报，实际 %v", dropped)
+	}
+	if _, ok := doc["ts"]; ok {
+		t.Fatal("丢弃的字段不应留在文档里")
 	}
 }

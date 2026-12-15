@@ -88,12 +88,12 @@
         if (dataN === 0 && this.autoRows === 0) out.push('尚未指定数据层容器（hot/warm/cold 至少 1 个），否则集群无法存储数据')
         const layered = this.hosts.filter(h => this.rolesOf(h.id).filter(isData).length > 1)
         if (layered.length) {
-          out.push(layered.length + ' 台主机叠加多个数据层容器（' + layered.map(h => h.name).join('、') + '）：仅建议资源充足的大规格主机选用，避免 I/O 冲突')
+          out.push(layered.length + ' 台主机叠加多个数据层容器（' + layered.map(h => this.hostLabel(h)).join('、') + '）：仅建议资源充足的大规格主机选用，避免 I/O 冲突')
         }
         // 一机多容器时最容易踩的坑：同机容器的堆加起来超过整机内存（脚本侧也会再校验一次）
         const stacked = this.hosts.filter(h => this.rolesOf(h.id).length > 1)
         if (stacked.length && this.curProfile) {
-          out.push(stacked.length + ' 台主机承载多个容器（' + stacked.map(h => h.name).join('、') + '）：请确认这些主机的内存覆盖各容器之和（' + this.curProfile.label + '档见下方规格表「内存」列，已按角色给出口径）')
+          out.push(stacked.length + ' 台主机承载多个容器（' + stacked.map(h => this.hostLabel(h)).join('、') + '）：请确认这些主机的内存覆盖各容器之和（' + this.curProfile.label + '档见下方规格表「内存」列，已按角色给出口径）')
         }
         return out
       }
@@ -101,6 +101,7 @@
     methods: {
       isData,
       chipCls: clsOf,
+      hostLabel(h) { return window.hostDisplayName ? window.hostDisplayName(h) : (h?.name || '') },
       pickSizing(key) { this.ctx.sharedParams.sizing = key },
       rolesOf(id) {
         const hp = this.ctx.hostParams && this.ctx.hostParams[id]
@@ -224,7 +225,7 @@
         <tr v-for="h in hosts" :key="h.id">
           <td class="stk-es-mx-host">
             <div class="stk-es-role-host">
-              <span class="stk-es-role-hostname">{{h.name}}</span>
+              <span class="stk-es-role-hostname">{{hostLabel(h)}}</span>
               <span class="mono stk-es-role-hostip">{{h.ip}}</span>
             </div>
           </td>

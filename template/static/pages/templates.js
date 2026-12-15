@@ -236,7 +236,7 @@ window.TemplatesPage = {
       mode: localStorage.getItem('tpl-view-mode') || 'card',
       activeCat: '全部',
       keyword: '',
-      categoryOptions: ['系统', '工具', '数据库', '消息队列', '配置注册中心', '对象存储', '监控', '可视化', '其他'],
+      categoryOptions: ['系统', '工具', '数据库', '消息队列', '配置注册中心', '对象存储', '监控', '可视化', 'Web·网关', '其他'],
       tagOptions: ['关系型', '文档型', '缓存', 'KV', '时序', '搜索', '分析', 'OLAP', '对象存储', '向量', '监控', '消息'],
       editing: { name: '', description: '', category: '其他', target: 'host', tags: [], script: '', variables: [], requires: [], configs: [] },
       formRules: {

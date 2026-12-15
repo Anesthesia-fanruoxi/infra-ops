@@ -9,6 +9,9 @@ api.interceptors.response.use(
     // 用户主动中断的请求（如目录生成点「停止」走 AbortController）不是故障：
     // 静默交给调用方收尾，否则会弹一条「canceled」的红色错误通知
     if (err && (err.code === 'ERR_CANCELED' || err.name === 'CanceledError' || err.name === 'AbortError')) return Promise.reject(err)
+    // 后台探活等非用户发起的请求（请求配置带 silent: true）只回状态、不弹通知：
+    // 这类请求失败时界面已有「不可用」标记，再弹一条不会消失的红条只会误导用户
+    if (err && err.config && err.config.silent) return Promise.reject(err)
     // 错误提示走统一出口（error_notice.js）：不自动消失、带方法与路径，
     // 桌面模式打不开 F12，3 秒 toast 等于没报。
     const msg = err.response?.data?.message || err.message || '请求失败'
@@ -21,9 +24,33 @@ window.api = api
 // 未捕获异常 / 未处理 Promise 拒绝同样要跳出来，否则界面只表现为「点了没反应」
 if (window.ErrorNotice) window.ErrorNotice.attachGlobalHooks()
 
-// 主机排序比较器：主机名字典序（忽略大小写）；IP 按数值八位组比较，非法段排最后
+// 主机展示：列表页优先用巡检 hostname，其它页面若只读 name 就会和列表不一致。
+// 统一走这两个助手，部署 / 套件 / 概览 / 安全等勾选区与主机管理同口径。
+window.hostInfo = (row) => {
+  if (!row || !row.info_json || row.info_json === '{}') return null
+  try {
+    return typeof row.info_json === 'string' ? JSON.parse(row.info_json) : row.info_json
+  } catch (e) { return null }
+}
+window.hostDisplayName = (row) => {
+  if (!row) return ''
+  const hn = window.hostInfo(row)?.hostname
+  const fromProbe = hn && String(hn).trim()
+  return fromProbe || String(row.name || '').trim() || String(row.ip || '')
+}
+window.hostMatchesKeyword = (row, kw) => {
+  const k = String(kw || '').toLowerCase().trim()
+  if (!k) return true
+  return String(window.hostDisplayName(row)).toLowerCase().includes(k)
+    || String(row?.name || '').toLowerCase().includes(k)
+    || String(row?.ip || '').toLowerCase().includes(k)
+    || String(row?.tag || '').toLowerCase().includes(k)
+}
+
+// 主机排序比较器：展示名字典序（忽略大小写）；IP 按数值八位组比较，非法段排最后
 window.cmpHostName = (a, b) => {
-  const x = String(a?.name || '').toLowerCase(), y = String(b?.name || '').toLowerCase()
+  const x = String(window.hostDisplayName(a) || a?.name || '').toLowerCase()
+  const y = String(window.hostDisplayName(b) || b?.name || '').toLowerCase()
   if (x === y) return (a?.id || 0) - (b?.id || 0)
   return x < y ? -1 : 1
 }
@@ -75,6 +102,7 @@ const routes = {
   es: { title: 'Elasticsearch', sub: '集群概览 · 索引管理 · 文档查询' },
   sftp: { title: 'SFTP', sub: '远程文件浏览 · 上传 · 下载' },
   mysql: { title: 'MySQL', sub: '库表浏览 · SQL 查询 · 结果导出' },
+  k8s: { title: 'Kubernetes', sub: '集群连接与管理' },
   nacos: { title: 'Nacos', sub: '命名空间切换 · 配置检索 / 查看 / 编辑发布' },
   redis: { title: 'Redis', sub: 'Key 浏览 · 结尾模糊匹配 · 值预览' },
   metrics: { title: '监控查询', sub: 'PromQL 查询 · AI 生成与解读 · 趋势绘图' },
@@ -183,6 +211,7 @@ app.component('app-layout', {
       <div class="nav-item" :class="{active:currentPage==='sftp'}" @click="$emit('nav','sftp')"><span class="nav-icon">` + ICONS.sftp + `</span>SFTP</div>
       <div class="nav-item" :class="{active:currentPage==='docs'}" @click="$emit('nav','docs')"><span class="nav-icon">` + ICONS.docs + `</span>文档速览</div>
       <div class="nav-item" :class="{active:currentPage==='mysql'}" @click="$emit('nav','mysql')"><span class="nav-icon">` + ICONS.mysql + `</span>MySQL</div>
+      <div class="nav-item" :class="{active:currentPage==='k8s'}" @click="$emit('nav','k8s')"><span class="nav-icon">☸</span>Kubernetes</div>
       <div class="nav-item" :class="{active:currentPage==='nacos'}" @click="$emit('nav','nacos')"><span class="nav-icon">` + ICONS.nacos + `</span>Nacos</div>
       <div class="nav-item" :class="{active:currentPage==='redis'}" @click="$emit('nav','redis')"><span class="nav-icon">` + ICONS.redis + `</span>Redis</div>
       <div class="nav-item" :class="{active:currentPage==='metrics'}" @click="$emit('nav','metrics')"><span class="nav-icon">` + ICONS.metrics + `</span>监控查询</div>
@@ -262,6 +291,7 @@ app.component('page-sftp', window.SFTPPage)
 // MySQL 工具：子组件（树 / 结果网格）先于页面注册，页面里以 components 引用
 app.component('page-mysql', window.MySQLPage)
 // Nacos 工具：配置控制台作为子组件由页面引用
+app.component('page-k8s', window.ClusterPage)
 app.component('page-nacos', window.NacosPage)
 // Redis 工具：key 浏览器与值预览都是子组件，由 RedisPage 自行引用
 app.component('page-redis', window.RedisPage)
@@ -278,8 +308,13 @@ app.component('page-docs', window.DocsPage)
 // 设置：三张卡片同样是子组件，由 SettingsPage 自行引用
 app.component('page-settings', window.SettingsPage)
 
+const clusterID = Number(new URLSearchParams(location.search).get('cluster'))
+if (clusterID > 0) {
+  createApp(window.ClusterPage, { standalone: clusterID }).use(ElementPlus).mount('#app')
+} else {
 const root = app.mount('#app')
 
 window.addEventListener('hashchange', root.handleRoute)
 root.handleRoute()
 root.loadVersion()
+}

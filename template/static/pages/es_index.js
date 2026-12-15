@@ -16,7 +16,10 @@ window.EsIndexTab = {
   </div>
   <div class="es-toolbar">
     <el-input v-model="idxKw" placeholder="搜索索引（在全部索引里匹配）..." clearable prefix-icon="Search" style="width:260px" @input="onIdxKw" />
-    <el-button type="primary" style="margin-left:auto" @click="openCreate">新建索引</el-button>
+    <el-button style="margin-left:auto" :loading="loadingIndices" @click="refresh">
+      <el-icon v-if="!loadingIndices" style="margin-right:4px"><Refresh /></el-icon>刷新
+    </el-button>
+    <el-button type="primary" @click="openCreate">新建索引</el-button>
   </div>
   <div class="es-qc-hint" v-if="idxTruncated" style="margin:-2px 0 6px">共匹配 {{idxTotal}} 个索引，仅展示前 {{indices.length}} 条——用搜索缩小范围</div>
   <el-table class="hosts-table" :data="filteredIndices" style="width:100%" size="small" v-loading="loadingIndices">
@@ -114,6 +117,12 @@ window.EsIndexTab = {
     reload() {
       if (this.idxKw.trim()) { this.loadTotal(); return this.searchIndices() }
       return this.loadIndices()
+    },
+    // refresh 手动刷新按钮：取消挂起的搜索防抖，按当前口径重取列表（总数由 loadIndices 顺带刷新）
+    async refresh() {
+      if (this._idxTimer) { clearTimeout(this._idxTimer); this._idxTimer = null }
+      if (this.idxKw.trim()) { this.loadTotal(); await this.searchIndices() }
+      else await this.loadIndices()
     },
     openCreate() { this.createForm = { index: '', shards: 1, replicas: 0 }; this.createDialog = true },
     async doCreateIndex() {

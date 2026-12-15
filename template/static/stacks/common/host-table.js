@@ -12,7 +12,7 @@
       if (this.wizardOp === 'scale_in' || this.wizardOp === 'add_component') list = list.filter(h => this.memberHostIds.has(h.id))
       if (this.hostFilter) {
         const kw = this.hostFilter.toLowerCase()
-        list = list.filter(h => (h.name||'').toLowerCase().includes(kw) || (h.ip||'').toLowerCase().includes(kw) || (h.tag||'').toLowerCase().includes(kw))
+        list = list.filter(h => window.hostMatchesKeyword ? window.hostMatchesKeyword(h, kw) : ((h.name||'').toLowerCase().includes(kw) || (h.ip||'').toLowerCase().includes(kw) || (h.tag||'').toLowerCase().includes(kw)))
       }
       return this.sortHostList(list, this.hostSort)
     },
@@ -49,6 +49,8 @@
     },
     },
     methods: {
+    hostLabel(h) { return window.hostDisplayName ? window.hostDisplayName(h) : (h?.name || '') },
+    hostOpt(h) { return this.hostLabel(h) + '（' + (h?.ip || '') + '）' },
     onRoleHostSelection(rows) {
       if (this._syncingRoleTable) return
       this.selectedHostIds = new Set((rows || []).map(h => h.id))

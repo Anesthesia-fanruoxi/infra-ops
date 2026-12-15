@@ -184,6 +184,7 @@ func main() {
 	window.Center()
 	// 拖放事件只到 Go 监听层，这里转发成前端事件（见 desktop/file_drop.go）
 	desktop.BindFileDrop(app, window)
+	app.RegisterService(application.NewService(desktop.NewClusterWindows(app)))
 	app.RegisterService(application.NewService(desktop.NewSSEBridge(app, engine)))
 	app.RegisterService(application.NewService(desktop.NewFileService(app, window, sftpapi.NewHandler(repo.NewSFTPRepo(), cryptoSvc))))
 	// F12 开 DevTools：Wails 关掉了浏览器加速键且 Windows 不派发 key binding 事件，

@@ -55,7 +55,7 @@ window.OverviewPage = {
       </div>
       <el-table class="overview-host-table" :data="hosts" size="default" :header-cell-style="{background:'#F8FAFC',color:'#94A3B8',fontSize:'12px'}">
         <el-table-column prop="name" label="主机" min-width="180">
-          <template #default="{row}"><div class="host-cell"><span class="host-avatar">{{hostInitial(row.name)}}</span><div><div class="host-name">{{row.name}}</div><div class="mono host-ip">{{row.ip}}</div></div></div></template>
+          <template #default="{row}"><div class="host-cell"><span class="host-avatar">{{hostInitial(displayName(row))}}</span><div><div class="host-name">{{displayName(row)}}</div><div class="mono host-ip">{{row.ip}}</div></div></div></template>
         </el-table-column>
         <el-table-column label="标签" width="100">
           <template #default="{row}"><span class="tag-badge" :class="tagClass(row.tag)">{{row.tag || '其他'}}</span></template>
@@ -143,7 +143,8 @@ window.OverviewPage = {
     isFail(a) { return (Number(a?.code) || 0) !== 0 || (Number(a?.http_status) || 0) >= 400 },
     auditDetail(a) { return a.message || a.action || '系统操作' },
     formatTime(t) { if (!t) return '-'; const d = new Date(t.replace(' ', 'T')); return String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0') },
-    parseInfo(row) { if (!row?.info_json || row.info_json === '{}') return null; try { return typeof row.info_json === 'string' ? JSON.parse(row.info_json) : row.info_json } catch (e) { return null } },
+    displayName(row) { return window.hostDisplayName ? window.hostDisplayName(row) : (row?.name || '') },
+    parseInfo(row) { return window.hostInfo ? window.hostInfo(row) : (row?.info_json && row.info_json !== '{}' ? (() => { try { return typeof row.info_json === 'string' ? JSON.parse(row.info_json) : row.info_json } catch (e) { return null } })() : null) },
     memPct(row) { const i = this.parseInfo(row); return i?.mem_used_percent ? Math.round(i.mem_used_percent) : 0 },
     memClass(row) {
       const percent = this.memPct(row)

@@ -39,10 +39,8 @@ func (h *Handler) HostStatus(c *gin.Context) {
 	status := c.Query("status")
 	name := c.Query("name")
 	ip := c.Query("ip")
-	if keyword := c.Query("keyword"); keyword != "" && name == "" && ip == "" {
-		name, ip = keyword, keyword
-	}
-	page, pageSize := shared.ParsePage(c)
+	keyword := strings.TrimSpace(c.Query("keyword"))
+	page, pageSize := shared.ParsePageOrAll(c)
 	sortBy := c.Query("sort")
 	if sortBy != "" && sortBy != "name" && sortBy != "ip" {
 		sortBy = "name"
@@ -53,7 +51,7 @@ func (h *Handler) HostStatus(c *gin.Context) {
 	}
 
 	c.SSEvent("connected", time.Now().Format(time.RFC3339))
-	h.emitHostsPage(c, tag, status, name, ip, sortBy, order, page, pageSize)
+	h.emitHostsPage(c, tag, status, name, ip, keyword, sortBy, order, page, pageSize)
 	if flusher, ok := c.Writer.(http.Flusher); ok {
 		flusher.Flush()
 	}
@@ -75,11 +73,11 @@ func (h *Handler) HostStatus(c *gin.Context) {
 	})
 }
 
-func (h *Handler) emitHostsPage(c *gin.Context, tag, status, name, ip, sortBy, order string, page, pageSize int) {
+func (h *Handler) emitHostsPage(c *gin.Context, tag, status, name, ip, keyword, sortBy, order string, page, pageSize int) {
 	if h.hostRepo == nil {
 		return
 	}
-	items, total, err := h.hostRepo.List(tag, status, name, ip, sortBy, order, page, pageSize)
+	items, total, err := h.hostRepo.List(tag, status, name, ip, keyword, sortBy, order, page, pageSize)
 	if err != nil {
 		return
 	}

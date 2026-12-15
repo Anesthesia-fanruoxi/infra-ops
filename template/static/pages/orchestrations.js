@@ -11,7 +11,7 @@ window.OrchestrationsPage = {
         <div>
           <span class="deploy-eyebrow">ORCHESTRATION</span>
           <h1>任务编排</h1>
-          <p>流水线式编排多个部署单元 · 顺序串行 · 支持长任务</p>
+          <p>流水线式编排多个部署单元 · 顺序串行 · 失败可重跑</p>
         </div>
         <el-button type="primary" size="large" class="deploy-new-btn" @click="openEditor()">
           <el-icon style="margin-right:6px"><Plus /></el-icon>新建任务
@@ -50,13 +50,16 @@ window.OrchestrationsPage = {
       <el-table-column label="步骤数" width="70">
         <template #default="{row}"><span class="mono">{{row.step_count}}</span></template>
       </el-table-column>
-      <el-table-column label="状态" width="100">
-        <template #default="{row}"><span class="status-badge" :class="stateClass(row.state)"><span class="dot"></span>{{stateLabel(row.state)}}</span></template>
+      <el-table-column label="状态" width="150">
+        <template #default="{row}">
+          <span class="status-badge" :class="stateClass(row.state)"><span class="dot"></span>{{stateLabel(row.state)}}</span>
+          <span v-if="row.pending_steps" class="orch-pending-chip" title="已追加但尚未执行的步骤/主机">待执行 {{row.pending_steps}}</span>
+        </template>
       </el-table-column>
       <el-table-column label="更新时间" width="148">
         <template #default="{row}"><span class="mono" style="font-size:12px;color:var(--text-faint)">{{formatTime(row.updated_at)}}</span></template>
       </el-table-column>
-      <el-table-column label="操作" width="200" fixed="right">
+      <el-table-column label="操作" width="360" fixed="right">
         <template #default="{row}">
           <template v-if="row.state==='not_started'">
             <el-button size="small" type="primary" @click.stop="startRun(row)">运行</el-button>
@@ -69,6 +72,11 @@ window.OrchestrationsPage = {
           </template>
           <template v-else>
             <el-button size="small" @click.stop="openRunDrawer(row.last_run_id)">详情</el-button>
+            <el-button size="small" @click.stop="openEditor(row)">追加步骤</el-button>
+            <el-button v-if="row.pending_steps" size="small" type="primary"
+              @click.stop="rerunRun(row.last_run_id, row.pending_steps)">继续执行</el-button>
+            <el-button v-else-if="row.result==='failed'||row.result==='partial'" size="small" type="primary" plain
+              @click.stop="rerunRun(row.last_run_id, 0)">重跑失败</el-button>
             <el-button size="small" type="danger" text @click.stop="removeOrch(row)">删除</el-button>
           </template>
         </template>
@@ -117,18 +125,21 @@ window.OrchestrationsPage = {
         </div>
         <div class="orch-step-list">
           <div v-for="(s,i) in form.steps" :key="s.uid" class="orch-step-item"
-            :class="{active: editIdx===i, dragging: dragIdx===i, 'drag-over': dragOver===i && dragIdx!==i}"
-            draggable="true"
+            :class="{active: editIdx===i, dragging: dragIdx===i, 'drag-over': dragOver===i && dragIdx!==i, 'orch-step-item--locked': s.existing}"
+            :draggable="!form.runStepCount"
             @dragstart="onDragStart(i,$event)" @dragover.prevent="dragOver=i"
             @dragleave="dragOver=null" @dragend="onDragEnd" @drop.prevent="onDropTo(i)"
             @click="editIdx=i">
-            <el-icon class="orch-step-grip" title="拖动排序"><Rank /></el-icon>
+            <el-icon v-if="form.runStepCount" class="orch-step-grip" title="执行过的任务顺序锁定"><Lock /></el-icon>
+            <el-icon v-else class="orch-step-grip" title="拖动排序"><Rank /></el-icon>
             <span class="add-step-seq">{{i+1}}</span>
             <div class="orch-step-item-info">
               <b :title="s.template_name">{{s.template_name}}</b>
               <small>{{(s.hostIds||[]).length}} 台主机<template v-if="hostVarTotal(s)"> · {{hostVarTotal(s)}} 台覆盖变量</template></small>
             </div>
-            <span class="orch-step-item-tools" @click.stop>
+            <span v-if="stepDone(s)" class="orch-step-lock-chip" title="已全部完成，继续执行时自动跳过">已完成</span>
+            <span v-else-if="s.existing" class="orch-step-lock-chip" title="已执行，已成功的主机锁定">已执行</span>
+            <span class="orch-step-item-tools" @click.stop v-if="!s.existing">
               <el-icon class="orch-step-item-del" title="移除" @click="removeStep(i)"><Close /></el-icon>
             </span>
           </div>
@@ -145,20 +156,30 @@ window.OrchestrationsPage = {
             <span class="deploy-sel-count">已选 {{(editStep.hostIds||[]).length}} 台主机</span>
           </div>
 
+          <!-- 二次编辑：已完成的东西只读；未完成的部分和新增主机仍可调整 -->
+          <div v-if="editStep.existing" class="orch-locked-tip">
+            <template v-if="stepDone(editStep)">该步骤已全部完成：已成功的主机与变量锁定，继续执行时自动跳过；如需扩容，可在下面追加新主机。</template>
+            <template v-else>该步骤已执行：已成功的主机锁定，可追加新主机，或调整未完成主机的变量后重跑。</template>
+          </div>
+
           <div class="orch-unit-hosts">
             <el-input v-model="editStep.hostFilter" placeholder="搜索主机名 / IP" clearable size="small" style="width:180px" />
             <el-select v-model="editStep.tagFilter" multiple collapse-tags placeholder="按标签过滤" size="small"
               style="width:200px" clearable>
               <el-option v-for="tg in allTags" :key="tg" :label="tg" :value="tg" />
             </el-select>
-            <el-button size="small" @click="toggleAllUnitHosts(editStep)">{{ unitAllSelected(editStep) ? '取消全选' : '全选' }}</el-button>
+            <el-button v-if="!stepDone(editStep)" size="small" @click="toggleAllUnitHosts(editStep)">{{ unitAllSelected(editStep) ? '取消全选' : '全选' }}</el-button>
           </div>
           <div class="deploy-host-list deploy-host-list--unit" v-loading="hostLoading">
             <label v-for="h in unitHosts(editStep)" :key="h.id" class="deploy-host-item"
-              :class="{'deploy-host-item--sel': (editStep.hostIds||[]).includes(h.id)}">
-              <el-checkbox :model-value="(editStep.hostIds||[]).includes(h.id)" @change="toggleUnitHost(editStep,h.id)" />
-              <span class="deploy-host-name">{{h.name}}</span>
+              :class="{'deploy-host-item--sel': (editStep.hostIds||[]).includes(h.id), 'deploy-host-item--locked': hostLocked(editStep,h.id)}">
+              <el-checkbox :model-value="(editStep.hostIds||[]).includes(h.id)"
+                :disabled="hostLocked(editStep,h.id) || hostFixed(editStep,h.id)"
+                @change="toggleUnitHost(editStep,h.id)" />
+              <span class="deploy-host-name">{{hostLabel(h)}}</span>
               <span class="mono deploy-host-ip">{{h.ip}}</span>
+              <span v-if="hostLocked(editStep,h.id)" class="orch-step-lock-chip">已完成</span>
+              <span v-else-if="hostFixed(editStep,h.id)" class="orch-step-lock-chip" title="已纳入已执行的步骤，不能移除">已纳入</span>
               <span class="status-badge" :class="h.status"><span class="dot"></span>{{h.status==='online'?'在线':h.status==='offline'?'离线':'未验证'}}</span>
             </label>
             <div v-if="!unitHosts(editStep).length" class="deploy-placeholder">无匹配主机，请勾选本步骤要执行的主机</div>
@@ -167,8 +188,8 @@ window.OrchestrationsPage = {
           <template v-if="tplVars(editStep.template_id).length && (editStep.hostIds||[]).length">
             <div class="orch-ed-sec">
               <div class="orch-ed-sec-title">变量 · 逐台填写
-                <el-button size="small" text type="primary" @click="copyFirstHostVars(editStep)">复制首台到其他</el-button>
-                <el-button size="small" text @click="clearHostVars(editStep)">清空覆盖</el-button>
+                <el-button v-if="!stepHasLockedHost(editStep)" size="small" text type="primary" @click="copyFirstHostVars(editStep)">复制首台到其他</el-button>
+                <el-button v-if="!stepHasLockedHost(editStep)" size="small" text @click="clearHostVars(editStep)">清空覆盖</el-button>
               </div>
               <div class="orch-hostvars-rows">
                 <div class="orch-hostvar-row" v-for="hid in (editStep.hostIds||[])" :key="'hv'+hid">
@@ -176,15 +197,29 @@ window.OrchestrationsPage = {
                     <span class="deploy-host-name">{{hostName(hid)}}</span>
                     <span class="mono deploy-host-ip">{{hostIP(hid)}}</span>
                     <span class="orch-hv-meta">
-                      <span v-if="hostVarCount(editStep,hid)" class="deploy-var-hint">覆盖{{hostVarCount(editStep,hid)}}项</span>
-                      <el-button size="small" text type="primary" @click="clearHostVar(editStep,hid)">重置</el-button>
+                      <span v-if="hostLocked(editStep,hid)" class="orch-step-lock-chip">已完成 · 锁定</span>
+                      <span v-else-if="hostVarCount(editStep,hid)" class="deploy-var-hint">覆盖{{hostVarCount(editStep,hid)}}项</span>
+                      <el-button size="small" text type="primary" :disabled="hostLocked(editStep,hid)"
+                        @click="clearHostVar(editStep,hid)">重置</el-button>
                     </span>
                   </div>
                   <div class="orch-step-params">
-                    <div class="orch-param" v-for="v in tplVars(editStep.template_id)" :key="'hv'+hid+v.name">
+                    <div class="orch-param" :class="{'orch-param--wide': v.type==='mysql'}"
+                      v-for="v in tplVars(editStep.template_id)" :key="'hv'+hid+v.name">
                       <label>{{v.label || v.name}}<b v-if="v.required">*</b></label>
-                      <el-input size="small" :model-value="hostVarValue(editStep,hid,v)" @input="val => setHostVar(editStep,hid,v,val)"
+                      <!-- 平台 MySQL 连接（type=mysql）：与基础建设同一个组件，只落连接 ID；
+                           地址/端口/管理员账号在渲染期由后端按连接展开，密码不经过前端。 -->
+                      <mysql-conn-select v-if="v.type==='mysql'" :model-value="hostMySQLPick(editStep,hid)"
+                        :conns="mysqlConns" :loading="mysqlConnsLoading" :disabled="hostLocked(editStep,hid)"
+                        @change="val => onHostMySQLPick(editStep,hid,v,val)" />
+                      <el-input v-else-if="hostMySQLConn(editStep,hid) && isMySQLDerived(v.name)" size="small"
+                        :model-value="mysqlConnHint(editStep,hid,v.name)" disabled />
+                      <el-input v-else size="small" :disabled="hostLocked(editStep,hid)"
+                        :model-value="hostVarValue(editStep,hid,v)" @input="val => setHostVar(editStep,hid,v,val)"
                         :placeholder="v.default ? ('默认: ' + v.default) : '必填'" />
+                      <span v-if="v.type==='mysql'" class="deploy-var-hint">
+                        {{ hostMySQLConn(editStep,hid) ? '地址与管理员账号由该连接带出，密码执行时注入' : '留空则手动填写地址与管理员账密' }}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -208,7 +243,10 @@ window.OrchestrationsPage = {
         </div>
       </div>
     </div>
-    <div class="deploy-sel-count" style="display:block;margin-top:10px">主机与变量配置即时生效；点击右下角「保存」才会写入数据库</div>
+    <div class="deploy-sel-count" style="display:block;margin-top:10px">
+      主机与变量配置即时生效；点击右下角「保存」才会写入数据库。
+      <template v-if="form.runStepCount">已执行过的任务只允许追加：已完成的主机与步骤置灰锁定，执行时自动跳过，可给已有步骤追加主机或在末尾追加新步骤。</template>
+    </div>
 
     <template #footer>
       <el-button @click="editorVisible=false">取消</el-button>
@@ -216,11 +254,14 @@ window.OrchestrationsPage = {
     </template>
   </el-dialog>
 
-  <!-- 添加步骤：多选模板 -->
-  <el-dialog v-model="addTplVisible" title="添加步骤 · 选择模板" width="50%" top="12vh"
+  <!-- 添加步骤：多选模板（执行过的任务为「追加」模式，原有步骤保持不变） -->
+  <el-dialog v-model="addTplVisible" :title="form.runStepCount ? '追加步骤 · 选择模板' : '添加步骤 · 选择模板'" width="50%" top="12vh"
     :close-on-click-modal="false" append-to-body>
     <div v-loading="templatesLoading">
-      <div class="deploy-sel-count" style="margin-bottom:8px">可多选 · 按勾选顺序作为执行顺序 · 已选 {{addSteps.length}} 个</div>
+      <div class="deploy-sel-count" style="margin-bottom:8px">
+        <template v-if="form.runStepCount">已执行的步骤保持不变，新选模板将追加到流水线末尾 · 已选 {{addSteps.length}} 个</template>
+        <template v-else>可多选 · 按勾选顺序作为执行顺序 · 已选 {{addSteps.length}} 个</template>
+      </div>
       <div class="orch-tpl-filter">
         <button class="tpl-filter-tab" :class="{active: addTplCat==='全部'}" @click="addTplCat='全部'">全部</button>
         <button v-for="c in addTplCats" :key="c" class="tpl-filter-tab" :class="{active: addTplCat===c}" @click="addTplCat=c">{{c}}</button>
@@ -259,6 +300,8 @@ window.OrchestrationsPage = {
             <span v-if="followMode" class="orch-rd-follow">● 自动追踪中</span>
             <span v-else class="orch-rd-follow orch-rd-follow--paused">已暂停自动追踪，点击执行中步骤恢复</span>
           </template>
+          <el-button v-if="canRerunRun" class="orch-rd-rerun" size="small" type="primary" plain
+            @click="rerunRun(runMeta.id)">{{ rerunLabel }}</el-button>
         </div>
       </div>
       <!-- L1 步骤条 -->
@@ -313,10 +356,14 @@ window.OrchestrationsPage = {
       allList: [], activeState: '', loading: false,
       detailCache: {}, // orchId -> [templateName...] 列表页流水线预览
       templates: [], templatesLoading: false, hostOptions: [], hostLoading: false,
+      // 平台 MySQL 连接候选：步骤变量 type=mysql 时使用（与基础建设共用同一个下拉组件）
+      mysqlConns: [], mysqlConnsLoading: false, mysqlConnsLoaded: false,
       editorVisible: false,
       nameDialogVisible: false, nameDraft: '',
       dragIdx: null, dragOver: null,
-      form: { id: 0, name: '', description: '', steps: [] },
+      form: { id: 0, name: '', description: '', steps: [], runStepCount: 0 },
+      // 上次运行的明细状态：'seq:hostID' -> success/failed/skipped/pending（二次编辑时判定锁定）
+      runCellStatus: {},
       uidSeed: 1, editIdx: -1,
       addTplVisible: false, addSteps: [], addTplFilter: '', addTplCat: '全部',
       saving: false
@@ -402,29 +449,62 @@ window.OrchestrationsPage = {
       }
       if (!this.hostOptions.length) {
         this.hostLoading = true
-        try { const r = await api.get('/hosts', { params: { page:1, page_size:500 } }); if (r.code === 0) this.hostOptions = r.data?.list || [] } catch(e) {} finally { this.hostLoading = false }
+        try { const r = await api.get('/hosts', { params: { all: 1 } }); if (r.code === 0) this.hostOptions = r.data?.list || [] } catch(e) {} finally { this.hostLoading = false }
       }
+      this.mysqlConnsLoaded = false // 每次进编辑器都刷一次：连接可能刚在 MySQL 页新增/改过
+      this.loadMySQLConns() // 连接清单变化不频繁，进编辑器时懒加载；失败则退回手动填写
+    },
+    async loadMySQLConns() {
+      if (this.mysqlConnsLoading || this.mysqlConnsLoaded) return
+      this.mysqlConnsLoading = true
+      try {
+        const r = await api.get('/mysql', { params: { all: 1 } })
+        if (r.code === 0) { this.mysqlConns = r.data?.list || []; this.mysqlConnsLoaded = true }
+      } catch (e) { /* 接口不可用时只影响连接下拉，手填地址仍可用 */ } finally { this.mysqlConnsLoading = false }
     },
     tplVars(tid) {
       const t = this.templates.find(x => x.id === tid)
-      return t?.variables || []
+      // 与基础建设同口径：type=hidden 是平台内部变量（如 db_port 由连接/默认带出），不进表单
+      return (t?.variables || []).filter(v => v.type !== 'hidden')
     },
-    hostName(hid) { return this.hostOptions.find(h => h.id === hid)?.name || ('#' + hid) },
+    hostLabel(h) { return window.hostDisplayName ? window.hostDisplayName(h) : (h?.name || '') },
+    hostName(hid) {
+      const h = this.hostOptions.find(x => x.id === hid)
+      return h ? this.hostLabel(h) : ('#' + hid)
+    },
     hostIP(hid) { return this.hostOptions.find(h => h.id === hid)?.ip || '' },
     /* ===== 编辑器 ===== */
+    // 执行过的任务支持二次编辑：拉一次运行明细，标记每步/每台主机是否已完成，
+    // 已完成部分在界面上置灰锁定（继续执行时引擎自动跳过）。
     openEditor(row) {
       if (row) {
-        api.get('/orchestrations/' + row.id).then(r => {
+        const reqs = [api.get('/orchestrations/' + row.id)]
+        if (row.last_run_id) reqs.push(api.get('/orchestration/runs/' + row.last_run_id))
+        Promise.all(reqs).then(([r, rr]) => {
           if (r.code !== 0) return
           const o = r.data.orchestration
+          const cells = (rr && rr.code === 0) ? (rr.data.steps || []) : []
+          const status = {}
+          const runSeqs = new Set()
+          const executedSeqs = new Set()
+          cells.forEach(c => {
+            const k = c.seq + ':' + c.host_id
+            status[k] = c.status
+            runSeqs.add(c.seq)
+            if (c.status !== 'pending') executedSeqs.add(c.seq)
+          })
+          this.runCellStatus = status
           this.form = {
             id: o.id, name: o.name, description: o.description,
+            runStepCount: runSeqs.size,
             steps: (r.data.steps || []).map(s => ({
-              uid: this.uidSeed++, template_id: s.template_id, template_name: s.template_name,
+              uid: this.uidSeed++, seq: s.seq, template_id: s.template_id, template_name: s.template_name,
               hostIds: s.host_ids || [], hostVars: s.host_vars || {},
               continue_on_error: !!s.continue_on_error,
               retry_count: s.retry_count || 0, retry_interval_sec: s.retry_interval_sec || 30,
-              hostFilter: '', tagFilter: []
+              hostFilter: '', tagFilter: [],
+              // 执行过（有任何非 pending 明细）的步骤：模板/顺序/主机锁定
+              existing: executedSeqs.has(s.seq)
             }))
           }
           this.editIdx = this.form.steps.length ? 0 : -1
@@ -438,7 +518,8 @@ window.OrchestrationsPage = {
     confirmName() {
       const name = this.nameDraft.trim()
       if (!name) return
-      this.form = { id: 0, name, description: '', steps: [] }
+      this.runCellStatus = {}
+      this.form = { id: 0, name, description: '', steps: [], runStepCount: 0 }
       this.editIdx = -1
       this.nameDialogVisible = false
       this.editorVisible = true
@@ -454,8 +535,9 @@ window.OrchestrationsPage = {
       return i >= q.length
     },
     addClick() {
-      // 回填：已加入流水线的模板保持勾选（确认时整体替换，保留已配置内容）
-      this.addSteps = this.form.steps.map(st => ({ ...st }))
+      // 回填：已加入流水线的模板保持勾选（确认时整体替换，保留已配置内容）；
+      // 执行过的任务只能追加，已执行步骤不再出现在候选里，避免被误删/改序。
+      this.addSteps = this.form.runStepCount ? [] : this.form.steps.map(st => ({ ...st }))
       this.addTplFilter = ''
       this.addTplCat = '全部'
       this.addTplVisible = true
@@ -471,6 +553,15 @@ window.OrchestrationsPage = {
     },
     confirmAdd() {
       if (!this.addSteps.length) return
+      if (this.form.runStepCount) {
+        // 追加模式：原有步骤原样保留，新步骤接在末尾（backend 只接受末尾追加）
+        const start = this.form.steps.length
+        this.form.steps = this.form.steps.concat(this.addSteps)
+        this.editIdx = start
+        this.addSteps = []
+        this.addTplVisible = false
+        return
+      }
       const sel = this.editIdx >= 0 ? this.form.steps[this.editIdx]?.uid : null
       this.form.steps = this.addSteps
       this.addSteps = []
@@ -478,16 +569,23 @@ window.OrchestrationsPage = {
       this.addTplVisible = false
     },
     removeStep(i) {
+      const s = this.form.steps[i]
+      if (s && s.existing) { ElMessage.warning('该步骤已执行，不能删除'); return }
+      if (this.form.runStepCount && i !== this.form.steps.length - 1) {
+        ElMessage.warning('已执行的任务只能从末尾移除新增步骤'); return
+      }
       this.form.steps.splice(i, 1)
       if (this.editIdx > i) this.editIdx--
       else if (this.editIdx === i) this.editIdx = this.form.steps.length ? Math.min(i, this.form.steps.length - 1) : -1
     },
     onDragStart(i, e) {
+      if (this.form.runStepCount) return // 执行过的任务顺序锁定
       this.dragIdx = i; e.dataTransfer.effectAllowed = 'move'
       try { e.dataTransfer.setData('text/plain', String(i)) } catch(err) {}
     },
     onDragEnd() { this.dragIdx = null; this.dragOver = null },
     onDropTo(i) {
+      if (this.form.runStepCount) return
       const from = this.dragIdx
       this.dragIdx = null; this.dragOver = null
       if (from == null || from === i) return
@@ -503,30 +601,78 @@ window.OrchestrationsPage = {
       const kw = (s.hostFilter || '').toLowerCase()
       const tags = s.tagFilter || []
       let list = this.hostOptions
-      if (kw) list = list.filter(h => (h.name||'').toLowerCase().includes(kw) || (h.ip||'').includes(kw))
+      if (kw) list = list.filter(h => window.hostMatchesKeyword ? window.hostMatchesKeyword(h, kw) : ((h.name||'').toLowerCase().includes(kw) || (h.ip||'').includes(kw)))
       if (tags.length) list = list.filter(h => tags.includes(h.tag || 'other'))
       return list
     },
+    /* ===== 执行锁定：已完成的步骤/主机只读 ===== */
+    // 该主机在该步骤是否已成功（成功即锁定，继续执行时跳过）
+    hostLocked(s, hid) {
+      if (!s || !s.existing) return false
+      return this.runCellStatus[s.seq + ':' + hid] === 'success'
+    },
+    // 整步都已完成：模板/顺序/主机全部锁定（仍可在末尾追加新步骤）
+    stepDone(s) {
+      const ids = (s && s.hostIds) || []
+      return ids.length > 0 && ids.every(hid => this.hostLocked(s, hid))
+    },
+    stepHasLockedHost(s) { return ((s && s.hostIds) || []).some(hid => this.hostLocked(s, hid)) },
+    // 该主机在这个步骤已执行过（成功/失败/跳过）：不能移除，只能追加；
+    // 失败的仍可改变量后重跑，成功的连变量也锁定。
+    hostFixed(s, hid) {
+      if (!s || !s.existing) return false
+      const st = this.runCellStatus[s.seq + ':' + hid]
+      return !!st && st !== 'pending'
+    },
+    hostSelectable(s, hid) { return !this.hostLocked(s, hid) && !this.hostFixed(s, hid) },
     unitAllSelected(s) {
-      const list = this.unitHosts(s)
+      const list = this.unitHosts(s).filter(h => this.hostSelectable(s, h.id))
       return list.length > 0 && list.every(h => (s.hostIds||[]).includes(h.id))
     },
     toggleUnitHost(s, id) {
+      if (!this.hostSelectable(s, id)) return // 已完成 / 已纳入的主机锁定
       if (!s.hostIds) s.hostIds = []
       const i = s.hostIds.indexOf(id)
       i >= 0 ? s.hostIds.splice(i, 1) : s.hostIds.push(id)
     },
     toggleAllUnitHosts(s) {
-      const list = this.unitHosts(s)
+      // 批量操作只作用于可增删的主机，绝不把已完成/已纳入的主机取消掉
+      const list = this.unitHosts(s).filter(h => this.hostSelectable(s, h.id))
       if (this.unitAllSelected(s)) s.hostIds = (s.hostIds||[]).filter(id => !list.some(h => h.id === id))
       else list.forEach(h => { if (!(s.hostIds||[]).includes(h.id)) s.hostIds.push(h.id) })
     },
     /* ===== 抽屉内：变量 ===== */
+    // 模板里的 MySQL 连接选择器变量（type=mysql），没有则返回 null
+    tplMySQLVar(tid) {
+      return (this.tplVars(tid) || []).find(v => v.type === 'mysql') || null
+    },
+    hostMySQLPick(s, hid) {
+      const v = this.tplMySQLVar(s.template_id)
+      if (!v) return 0
+      return parseInt(this.hostVarValue(s, hid, v), 10) || 0
+    },
+    hostMySQLConn(s, hid) {
+      return this.mysqlConns.find(c => c.id === this.hostMySQLPick(s, hid)) || null
+    },
+    // 已选连接时由连接带出的字段：表单上改为只读展示，不再手填
+    isMySQLDerived(name) { return window.MySQLConnSelect.isDerived(name) },
+    mysqlConnHint(s, hid, name) { return window.MySQLConnSelect.hintOf(this.hostMySQLConn(s, hid), name) },
+    // 只落连接 ID：地址/端口/管理员账号/密码在渲染期由后端展开（单一事实来源）
+    onHostMySQLPick(s, hid, v, val) {
+      const id = parseInt(val, 10) || 0
+      this.setHostVar(s, hid, v, id > 0 ? String(id) : '')
+      if (!id) {
+        // 切回手动填写：清掉上一次连接留下的派生值，避免表单里残留别人的地址
+        const m = (s.hostVars || {})[String(hid)] || {}
+        window.MySQLConnSelect.derivedVars.forEach(name => { delete m[name] })
+      }
+    },
     hostVarValue(s, hid, v) {
       const hv = (s.hostVars || {})[String(hid)] || {}
       return hv[v.name] !== undefined ? hv[v.name] : ''
     },
     setHostVar(s, hid, v, val) {
+      if (this.hostLocked(s, hid)) return // 已完成主机的变量锁定
       const key = String(hid)
       if (!s.hostVars) s.hostVars = {}
       if (!s.hostVars[key]) s.hostVars[key] = {}
@@ -535,14 +681,21 @@ window.OrchestrationsPage = {
     },
     hostVarCount(s, hid) { return Object.keys((s.hostVars || {})[String(hid)] || {}).length },
     hostVarTotal(s) { return Object.values(s.hostVars || {}).filter(m => Object.keys(m).length).length },
-    clearHostVar(s, hid) { if (s.hostVars) delete s.hostVars[String(hid)] },
-    clearHostVars(s) { s.hostVars = {} },
+    clearHostVar(s, hid) {
+      if (this.hostLocked(s, hid)) return
+      if (s.hostVars) delete s.hostVars[String(hid)]
+    },
+    clearHostVars(s) {
+      if (this.stepHasLockedHost(s)) return
+      s.hostVars = {}
+    },
     copyFirstHostVars(s) {
       const ids = s.hostIds || []
       if (ids.length < 2) return
       const src = (s.hostVars || {})[String(ids[0])]
       if (!src || !Object.keys(src).length) { ElMessage.warning('首台主机没有覆盖项'); return }
-      ids.slice(1).forEach(hid => { s.hostVars[String(hid)] = { ...src } })
+      // 已完成主机不覆盖（变量已锁定）
+      ids.slice(1).forEach(hid => { if (!this.hostLocked(s, hid)) s.hostVars[String(hid)] = { ...src } })
     },
     /* ===== 保存 / 删除 ===== */
     async saveOrch() { const ok = await this.doSave(); if (ok) { this.editorVisible = false } },
@@ -575,7 +728,7 @@ window.OrchestrationsPage = {
     /* ===== 运行 ===== */
     startRun(row) {
       ElMessageBox.confirm(
-        '按顺序执行任务「' + row.name + '」共 ' + row.step_count + ' 个步骤？任务记录仅执行一次，结束后不可重跑。',
+        '按顺序执行任务「' + row.name + '」共 ' + row.step_count + ' 个步骤？执行结束后，失败的步骤可在记录上「重跑失败」，已成功的步骤会自动跳过。',
         '确认执行', { type: 'warning', confirmButtonText: '开始执行', cancelButtonText: '取消' })
       .then(async () => {
         try {

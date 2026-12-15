@@ -327,7 +327,8 @@ window.MySQLWorkbench = {
     onPickDb(db) {
       this.schema = db
     },
-    // 点表：切库 + 打开「表详情」；不再自动拼 SELECT 执行，要取数在详情里点「查询数据」
+    // 点表：切库 + 打开「表详情」，详情默认落在「预览数据」（SELECT * LIMIT 200）；
+    // 要自己写条件取数，点详情右上的「查询数据」把语句放进编辑器
     onPickTable({ db, table }) {
       this.schema = db
       this.currentTable = table.name

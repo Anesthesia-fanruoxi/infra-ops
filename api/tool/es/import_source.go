@@ -25,7 +25,9 @@ import (
 
 // 读取上限，都是防御性的：真超了说明这份文件不该走本功能。
 const (
-	sourceMaxLineBytes  = 4 << 20  // 单行 4MB（日志行通常几十 KB）
+	// 单行上限 16MB：日志里偶尔会有几 MB 的堆栈 / 报文行，16MB 够用；
+	// 超过也不终止导入，按「跳过一行」处理（见 lineScanner）。
+	sourceMaxLineBytes  = 16 << 20
 	sourceMaxAccumLines = 2000     // 值流模式最多累积多少行去找一个完整 JSON 值
 	sourceMaxAccumBytes = 32 << 20 // 同上，按字节数兜底
 	sniffBytes          = 512      // 嗅探只看开头这么多字节
@@ -146,11 +148,73 @@ func newFileSource(path, origin string) (recordSource, error) {
 	}
 }
 
-// newLineScanner 逐行扫描器：默认 64KB 上限太窄，日志行超了会直接 ErrTooLong。
-func newLineScanner(r io.Reader) *bufio.Scanner {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64<<10), sourceMaxLineBytes)
-	return sc
+// lineScanner 逐行读取，单行超限时丢弃该行并继续（不终止整个文件）。
+//
+// 不能用 bufio.Scanner：它在 ErrTooLong 之后无法继续，日志包里只要有一行超过上限
+// （几 MB 的堆栈 / 报文很常见），整份导入就会以 "token too long" 失败。
+type lineScanner struct {
+	br  *bufio.Reader
+	max int
+}
+
+func newLineScanner(r io.Reader) *lineScanner {
+	return &lineScanner{br: bufio.NewReaderSize(r, 64<<10), max: sourceMaxLineBytes}
+}
+
+// next 返回下一行（不含行尾换行）。tooLong=true 表示这一行超过上限、其余部分已被丢弃，
+// 调用方把它当一条跳过记录继续读即可。
+func (s *lineScanner) next() (line string, tooLong bool, err error) {
+	var buf []byte
+	for {
+		chunk, e := s.br.ReadSlice('\n')
+		if e == bufio.ErrBufferFull {
+			if len(buf)+len(chunk) > s.max {
+				if derr := s.discardLine(); derr != nil {
+					return "", false, derr
+				}
+				return "", true, nil
+			}
+			buf = append(buf, chunk...)
+			continue
+		}
+		// 走到这里说明 chunk 已是该行的最后一段（含换行，或到文件尾）
+		if len(buf)+len(chunk) > s.max {
+			// 行已完整读出、只是超限：直接丢弃，不额外 discard
+			return "", true, nil
+		}
+		if e != nil && e != io.EOF {
+			return "", false, e
+		}
+		if e == io.EOF && len(buf)+len(chunk) == 0 {
+			return "", false, io.EOF
+		}
+		buf = append(buf, chunk...)
+		return trimLineEnd(buf), false, nil
+	}
+}
+
+// discardLine 丢到下一个换行为止；超长行正好在文件末尾时按正常结束处理。
+func (s *lineScanner) discardLine() error {
+	for {
+		_, e := s.br.ReadSlice('\n')
+		if e == bufio.ErrBufferFull {
+			continue
+		}
+		if e == io.EOF {
+			return nil
+		}
+		return e
+	}
+}
+
+func trimLineEnd(b []byte) string {
+	if n := len(b); n > 0 && b[n-1] == '\n' {
+		b = b[:n-1]
+		if n := len(b); n > 0 && b[n-1] == '\r' {
+			b = b[:n-1]
+		}
+	}
+	return string(b)
 }
 
 // ---------------- JSON 数组 ----------------
@@ -203,7 +267,7 @@ func (s *jsonArraySource) Close() error { return s.f.Close() }
 type jsonValueSource struct {
 	f        *os.File
 	name     string
-	sc       *bufio.Scanner
+	sc       *lineScanner
 	lineNo   int
 	acc      strings.Builder
 	accLines int
@@ -211,9 +275,25 @@ type jsonValueSource struct {
 }
 
 func (s *jsonValueSource) Next() (*record, error) {
-	for s.sc.Scan() {
+	for {
+		line, tooLong, err := s.sc.next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
 		s.lineNo++
-		line := s.sc.Text()
+		if tooLong {
+			// 超长行没法参与 JSON 累积：已累积的那块也一并作废，记一条跳过继续读
+			start := s.accStart
+			if s.acc.Len() > 0 {
+				s.reset()
+			} else {
+				start = s.lineNo
+			}
+			return nil, &skipError{fmt.Sprintf("第 %d 行: 单行超过 %d MB，已跳过", start, sourceMaxLineBytes>>20)}
+		}
 		if s.acc.Len() == 0 {
 			if strings.TrimSpace(line) == "" {
 				continue
@@ -226,7 +306,7 @@ func (s *jsonValueSource) Next() (*record, error) {
 		var v any
 		dec := json.NewDecoder(strings.NewReader(s.acc.String()))
 		dec.UseNumber() // 大整数不走 float64：时间戳、雪花 ID 这类值丢精度是静默的
-		err := dec.Decode(&v)
+		err = dec.Decode(&v)
 		if err != nil {
 			if isIncompleteJSON(err) && s.accLines < sourceMaxAccumLines && s.acc.Len() < sourceMaxAccumBytes {
 				s.acc.WriteByte('\n') // 保留换行，后续报错里的行号才对得上
@@ -244,9 +324,6 @@ func (s *jsonValueSource) Next() (*record, error) {
 			return nil, &skipError{fmt.Sprintf("第 %d 行: 不是 JSON 对象", start)}
 		}
 		return &record{Origin: s.name, Line: start, Doc: doc}, nil
-	}
-	if err := s.sc.Err(); err != nil {
-		return nil, err
 	}
 	if s.acc.Len() > 0 { // 扫到文件末尾还是一块没闭合的内容
 		start := s.accStart
@@ -311,23 +388,29 @@ func brief(s string) string {
 type textLineSource struct {
 	f      *os.File
 	name   string
-	sc     *bufio.Scanner
+	sc     *lineScanner
 	lineNo int
 }
 
 func (s *textLineSource) Next() (*record, error) {
-	for s.sc.Scan() {
+	for {
+		line, tooLong, err := s.sc.next()
+		if err == io.EOF {
+			return nil, io.EOF
+		}
+		if err != nil {
+			return nil, err
+		}
 		s.lineNo++
-		line := s.sc.Text()
+		if tooLong {
+			// 超长行按「跳过一条」处理并给出原因，而不是让整份导入失败
+			return nil, &skipError{fmt.Sprintf("第 %d 行: 单行超过 %d MB，已跳过", s.lineNo, sourceMaxLineBytes>>20)}
+		}
 		if strings.TrimSpace(line) == "" {
 			continue // 空行不是一条记录
 		}
 		return &record{Origin: s.name, Line: s.lineNo, Text: line}, nil
 	}
-	if err := s.sc.Err(); err != nil {
-		return nil, err
-	}
-	return nil, io.EOF
 }
 
 func (s *textLineSource) Close() error { return s.f.Close() }

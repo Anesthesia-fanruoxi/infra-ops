@@ -31,6 +31,19 @@ CONTAINER="es-${NODE_NAME}"
 [ -n "${HOME_DIR}" ] || { echo "服务主目录不能为空"; exit 1; }
 [ -n "${IMAGE}" ] || IMAGE="elasticsearch:9.5.3"
 
+# ES 9.x 在数据目录写的是 nodes「标记文件」（声明最低兼容 8.0），更低版本读到它直接拒绝启动：
+#   data path [...] is not compatible with Elasticsearch v7.17.6
+# 提前拦掉并给出处理办法，别让人去读一屏 Java 栈。
+if [ -f "${HOME_DIR}/data/nodes" ]; then
+  MARK="$(head -n 1 "${HOME_DIR}/data/nodes" 2>/dev/null | tr -d '\r')"
+  echo "数据目录 ${HOME_DIR}/data 已被更高版本的 Elasticsearch 初始化过："
+  echo "  ${MARK:-${HOME_DIR}/data/nodes}"
+  echo "Elasticsearch 不支持跨大版本降级（9.x 写入的数据不能给 8.x / 7.x 用），镜像 ${IMAGE} 启动必然失败。二选一："
+  echo "  1) 保留数据：把镜像改回写这份数据的版本（9.x），例如 elasticsearch:9.5.3；"
+  echo "  2) 不要旧数据：先停掉占用该目录的节点，再备份并清空 —— mv ${HOME_DIR}/data ${HOME_DIR}/data.bak.$(date +%Y%m%d%H%M%S)"
+  exit 1
+fi
+
 mkdir -p "${HOME_DIR}/data" "${HOME_DIR}/logs"
 chown -R 1000:0 "${HOME_DIR}/data" "${HOME_DIR}/logs" 2>/dev/null || chmod -R 777 "${HOME_DIR}/data" "${HOME_DIR}/logs"
 

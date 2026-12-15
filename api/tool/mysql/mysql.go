@@ -32,7 +32,7 @@ type upsertReq struct {
 // List GET /api/mysql
 func (h *Handler) List(c *gin.Context) {
 	keyword := c.Query("keyword")
-	page, pageSize := shared.ParsePage(c)
+	page, pageSize := shared.ParsePageOrAll(c)
 	items, total, err := h.repo.List(keyword, page, pageSize)
 	if err != nil {
 		resp.ErrHTTP(c, 500, resp.CodeInternal, "查询 MySQL 连接失败")

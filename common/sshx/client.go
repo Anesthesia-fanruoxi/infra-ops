@@ -15,6 +15,7 @@ import (
 type HostKeyStore interface {
 	Get(addr string) (string, error)
 	Save(addr, fingerprint string) error
+	Delete(addr string) error
 }
 
 // Client SSH 连接客户端。
@@ -110,6 +111,16 @@ func (c *Client) verifyHostKey(addr, fingerprint string) error {
 		return fmt.Errorf("host key mismatch for %s: expected %s, got %s", addr, existing, fingerprint)
 	}
 	return nil
+}
+
+// ForgetHostKey 清掉已存指纹，下次 Dial 按 TOFU 重新记录（重装系统 / 换机后指纹变更时用）。
+func (c *Client) ForgetHostKey(addr string) error {
+	if c == nil || c.hkStore == nil || strings.TrimSpace(addr) == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hkStore.Delete(addr)
 }
 
 // classifySSHErr 将 SSH 错误归类为可读错误。

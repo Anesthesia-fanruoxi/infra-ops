@@ -3,6 +3,7 @@ package deploy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -28,18 +29,75 @@ func TemplateRequires(t *model.DeployTemplate) []model.TemplateDependency {
 	return deps
 }
 
-// CheckRequires 对单主机逐条执行前置依赖检查；全部通过返回空串，否则返回阻断提示。
+// CheckRequires 对单主机执行前置依赖检查；全部通过返回空串，否则返回阻断提示。
+//
+// 必须区分两类失败，否则会把人带偏（真实踩过：主机密码失效，界面却提示「请先安装 Docker」）：
+//   - 连不上主机 / 会话建不起来：这是执行环境问题，提示里带真实原因；
+//   - 检查命令真的返回非 0：这才是依赖不满足，用模板声明的 hint。
+//
+// 多条检查共用一条 SSH 连接（原来是每条一拨，浪费且慢）。
 func CheckRequires(hostRepo *repo.HostRepo, credRepo *repo.CredentialRepo, cryptoS *icrypto.Service,
 	sshC *sshx.Client, hostID int64, reqs []model.TemplateDependency) string {
+	checks := make([]model.TemplateDependency, 0, len(reqs))
 	for _, d := range reqs {
-		if strings.TrimSpace(d.Check) == "" {
+		if strings.TrimSpace(d.Check) != "" {
+			checks = append(checks, d)
+		}
+	}
+	if len(checks) == 0 {
+		return ""
+	}
+
+	client, host, err := DialHost(hostRepo, credRepo, cryptoS, sshC, hostID)
+	if err != nil {
+		return fmt.Sprintf("无法连接主机 %s，前置依赖检查未执行：%v", hostIPOf(host, hostID), err)
+	}
+	defer client.Close()
+
+	for _, d := range checks {
+		session, serr := client.NewSession()
+		if serr != nil {
+			return fmt.Sprintf("前置依赖检查执行失败（无法建立会话）：%v", serr)
+		}
+		out, rerr := session.CombinedOutput(d.Check)
+		_ = session.Close()
+		if rerr == nil {
 			continue
 		}
-		if _, err := ExecHostWith(hostRepo, credRepo, cryptoS, sshC, hostID, d.Check, nil); err != nil {
-			if d.Hint != "" {
-				return d.Hint
-			}
-			return "依赖检查未通过：" + d.Check
+		return requireFailMessage(d, rerr, string(out))
+	}
+	return ""
+}
+
+// requireFailMessage 把一次检查失败翻译成给使用者看的文案。
+// 只有「命令跑完了但退出码非 0」才算依赖不满足；连接中断之类的错误不得套用依赖提示。
+func requireFailMessage(d model.TemplateDependency, err error, output string) string {
+	var exitErr *ssh.ExitError
+	if errors.As(err, &exitErr) {
+		if d.Hint != "" {
+			return d.Hint
+		}
+		if out := strings.TrimSpace(output); out != "" {
+			return "前置依赖不满足：" + firstLine(out)
+		}
+		return "前置依赖不满足：" + d.Check
+	}
+	return fmt.Sprintf("前置依赖检查执行失败：%v", err)
+}
+
+// hostIPOf 兜底取主机标识：DialHost 失败时 host 可能为空。
+func hostIPOf(host *model.Host, hostID int64) string {
+	if host != nil && host.IP != "" {
+		return host.IP
+	}
+	return fmt.Sprintf("#%d", hostID)
+}
+
+// firstLine 取输出的第一行非空内容：检查命令的报错通常就一行，整段塞进提示会太吵。
+func firstLine(s string) string {
+	for _, ln := range strings.Split(s, "\n") {
+		if ln = strings.TrimSpace(ln); ln != "" {
+			return ln
 		}
 	}
 	return ""

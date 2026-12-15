@@ -43,8 +43,9 @@ type importReq struct {
 	Filter        string            `json:"filter"`         // 压缩包内条目过滤（空 = 全部）：见 zipEntryMatch
 	IDField       string            `json:"id_field"`       // 取该字段值作为 _id；空 = ES 自动生成
 	BatchSize     int               `json:"batch_size"`
-	Confirmed     bool              `json:"confirmed"`    // 预检（false）→ 真跑（true）
-	ProgressKey   string            `json:"progress_key"` // 进度与取消的标识
+	AutoTimestamp bool              `json:"auto_timestamp"` // 没有时间字段时补 @timestamp（导入时间）
+	Confirmed     bool              `json:"confirmed"`      // 预检（false）→ 真跑（true）
+	ProgressKey   string            `json:"progress_key"`   // 进度与取消的标识
 }
 
 // prepareImport 校验连接、索引名与提取规则，返回客户端与文档加工器。
@@ -74,6 +75,16 @@ func (h *Handler) prepareImport(c *gin.Context, req *importReq) (*escClient, *re
 	}
 	req.Types = finalTypes
 	req.Renames = renames
+	// 没有时间字段时补 @timestamp：新建索引时顺带把它的 mapping 建成 date，
+	// 之后数据视图才能默认按 @timestamp 选时间轴（值在写入时逐条生成）。
+	if req.AutoTimestamp && (req.CreateIndex || req.RecreateIndex) {
+		if req.Types == nil {
+			req.Types = map[string]string{}
+		}
+		if _, ok := req.Types["@timestamp"]; !ok {
+			req.Types["@timestamp"] = typeDate
+		}
+	}
 	return client, builder, true
 }
 

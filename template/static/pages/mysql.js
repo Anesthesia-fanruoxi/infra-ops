@@ -129,7 +129,7 @@ window.MySQLPage = {
         </div>
         <el-form-item label="SSH 跳板机">
           <el-select v-model="form.ssh_host_id" clearable placeholder="不选 = 直连数据库" style="width:100%">
-            <el-option v-for="h in hosts" :key="h.id" :label="h.name + '（' + h.ip + '）'" :value="h.id" />
+            <el-option v-for="h in hosts" :key="h.id" :label="hostLabel(h) + '（' + h.ip + '）'" :value="h.id" />
           </el-select>
           <div class="mysql-form-hint">复用「主机管理」里的主机与凭据建立隧道，数据库地址填跳板机可达的内网地址。</div>
         </el-form-item>
@@ -171,6 +171,7 @@ window.MySQLPage = {
   watch: { viewMode(v) { localStorage.setItem('mysql-view-mode', v) } },
   mounted() { this.loadConns(); this.loadHosts() },
   methods: {
+    hostLabel(h) { return window.hostDisplayName ? window.hostDisplayName(h) : (h?.name || '') },
     async loadConns() {
       this.loadingConn = true
       try {
@@ -181,7 +182,7 @@ window.MySQLPage = {
     // 跳板机候选来自「主机管理」，列表不做分页
     async loadHosts() {
       try {
-        const r = await api.get('/hosts', { params: { page: 1, page_size: 200 } })
+        const r = await api.get('/hosts', { params: { all: 1 } })
         if (r.code === 0) this.hosts = r.data?.list || []
       } catch (e) { /* 静默：无主机时下拉为空 */ }
     },

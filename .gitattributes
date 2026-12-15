@@ -1,0 +1,6 @@
+# 内置脚本一律 LF：目标机 bash 无法解析 CRLF
+# （表现为 `set: usage:`、`$'\r': command not found`、`syntax error near unexpected token`）
+store/builtin/*.sh text eol=lf
+store/builtin/*.sql text eol=lf
+store/builtin/*.conf text eol=lf
+script/*.sh text eol=lf

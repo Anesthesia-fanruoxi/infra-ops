@@ -28,8 +28,9 @@ type builtinTemplate struct {
 	assets      map[string]string // 资源路径 -> 注入脚本占位符 @@KEY@@ 的内容
 }
 
-// requiresDocker 常见前置依赖：目标主机须已装 Docker。
-const requiresDocker = `[{"check":"command -v docker >/dev/null 2>&1","hint":"此模板基于 Docker，请先在主机执行「安装 Docker」模板"}]`
+// requiresDocker 常见前置依赖：目标主机须已装 Docker，且 daemon 可用。
+// 分两条检查是为了让提示能落到具体环节：装了但服务没起来，和根本没装，处理方式完全不同。
+const requiresDocker = `[{"check":"command -v docker >/dev/null 2>&1","hint":"此模板基于 Docker，请先在主机执行「安装 Docker」模板"},{"check":"docker info >/dev/null 2>&1","hint":"Docker 已安装但 daemon 不可用：请在目标机执行 systemctl enable --now docker，并确认数据目录（默认 /data/docker）空间与权限正常"}]`
 
 var builtinTemplates = []builtinTemplate{
 	{
@@ -125,10 +126,10 @@ var builtinTemplates = []builtinTemplate{
 	},
 	{
 		name:        "部署 Elasticsearch",
-		description: "docker compose 部署 Elasticsearch 单机（生成 compose.yml 落盘，开启安全认证、关闭 HTTPS）：数据目录自动授权 uid=1000、Docker 原生健康检查、JVM 内存可调。elastic 密码由平台自动生成并写入服务目录（无需填写），重跑沿用同一密码；旧数据没有密码文件时启动后自动对齐。部署完成会在日志里打印当前密码。依赖 Docker。",
+		description: "docker compose 部署 Elasticsearch 单机（生成 compose.yml 落盘，开启安全认证、关闭 HTTPS）：数据目录自动授权 uid=1000、Docker 原生健康检查、JVM 内存可调。elastic 密码可自定义（≥6 位、不含单引号）；留空则由平台随机生成。密码写入服务目录 secrets.env，重跑沿用同一把；已有数据且密码不一致时经 ES API 自动改密对齐，部署日志会打印当前密码。依赖 Docker。",
 		category:    "数据库",
 		requires:    requiresDocker,
-		variables:   `[{"name":"port","label":"端口","default":"9200","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/elasticsearch","required":true},{"name":"java_opts","label":"JVM 内存","default":"-Xms512m -Xmx512m","required":true},{"name":"image","label":"镜像","default":"docker.elastic.co/elasticsearch/elasticsearch:8.11.0","required":true}]`,
+		variables:   `[{"name":"port","label":"端口","default":"9200","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/elasticsearch","required":true},{"name":"java_opts","label":"JVM 内存","default":"-Xms512m -Xmx512m","required":true},{"name":"image","label":"镜像","default":"docker.elastic.co/elasticsearch/elasticsearch:8.11.0","required":true},{"name":"elastic_password","label":"elastic 密码（留空自动生成）","default":"","required":false,"type":"password"}]`,
 		path:        "builtin/install-elasticsearch.sh",
 		tags:        `["搜索","分析"]`,
 		services:    `[{"name":"Elasticsearch","url":"http://{{ip}}:{{port}}","web":true}]`,
@@ -160,6 +161,16 @@ var builtinTemplates = []builtinTemplate{
 		services:    `[{"name":"VictoriaMetrics vmui","url":"http://{{ip}}:{{port}}/vmui","web":true}]`,
 		path:        "builtin/install-victoriametrics.sh",
 		tags:        `["时序"]`,
+	},
+	{
+		name:        "部署 VictoriaLogs（vmlog）",
+		description: "docker compose 部署单机版 VictoriaLogs 日志库（俗称 vmlog，v1.53.0）：数据目录持久化、保留天数可调、可选经 vmauth 开启 Basic Auth 鉴权（开启后 VictoriaLogs 不对外暴露，仅 vmauth 监听端口并反代）。生成 compose.yml 落盘，改参数后 compose up 即可平滑应用。依赖 Docker。",
+		category:    "监控",
+		requires:    requiresDocker,
+		variables:   `[{"name":"port","label":"监听端口","default":"9428","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/victorialogs","required":true},{"name":"retention_days","label":"数据保留（天）","default":"30","required":true},{"name":"enable_auth","label":"开启鉴权（经 vmauth）","default":"false","required":true,"type":"bool"},{"name":"auth_username","label":"鉴权用户名","default":"admin","required":true,"show_if":{"field":"enable_auth","in":["true","yes"]}},{"name":"auth_password","label":"鉴权密码（留空随机生成）","default":"","required":false,"type":"password","show_if":{"field":"enable_auth","in":["true","yes"]}},{"name":"vmauth_image","label":"vmauth 镜像","default":"victoriametrics/vmauth:v1.150.0","required":true,"show_if":{"field":"enable_auth","in":["true","yes"]}},{"name":"image","label":"VictoriaLogs 镜像","default":"victoriametrics/victoria-logs:v1.53.0","required":true}]`,
+		services:    `[{"name":"VictoriaLogs vmui","url":"http://{{ip}}:{{port}}/select/vmui","web":true}]`,
+		path:        "builtin/install-victorialogs.sh",
+		tags:        `["日志","监控"]`,
 	},
 	{
 		name:        "部署 Prometheus",
@@ -239,15 +250,15 @@ var builtinTemplates = []builtinTemplate{
 		services:    `[{"name":"XXL-JOB 控制台","url":"http://{{ip}}:{{port}}/xxl-job-admin","web":true}]`,
 	},
 	{
-		name:        "部署 Apollo 配置中心（Config + Admin）",
-		description: "docker compose 一次部署 Apollo 的 ConfigService 与 AdminService（生成一份 compose.yml 落盘，两个服务同网络互连，不需要手填 Config 地址）：复用平台已有 MySQL，自动建 ApolloConfigDB、建应用账号并导入官方表结构（幂等）；Config 内置 Eureka 供 Admin 注册；显式指定对外注册地址，规避容器内网 IP 注册问题；两个服务的日志目录分别持久化。依赖 Docker。",
+		name:        "部署 Apollo 配置中心（Config + Admin + Portal）",
+		description: "docker compose 一次部署 Apollo 的 ConfigService、AdminService 与 Portal 管理界面（生成一份 compose.yml 落盘，三个服务同网络互连，不需要手填 Config 地址）：复用平台已有 MySQL，自动建 ApolloConfigDB / ApolloPortalDB、建应用账号并导入官方表结构（幂等，已初始化则跳过）；Portal 的环境列表与 Meta 地址写入其 ServerConfig，重跑时跟随当前主机 IP 与 Config 端口自动刷新，不会残留旧地址；Config 内置 Eureka 供 Admin 注册；显式指定对外注册地址，规避容器内网 IP 注册问题；三个服务的日志目录分别持久化。Portal 默认账号 apollo / admin（首次登录请在「管理员工具」改密）；不需要管理界面时把「同时部署 Portal」设为 no，只装 Config + Admin。内置表结构取自官方 2.5.2，镜像版本请与之保持一致（升大版本需同步替换 SQL）。依赖 Docker。",
 		category:    "配置注册中心",
 		requires:    requiresDocker,
-		variables:   `[{"name":"db_conn","label":"MySQL 连接（选平台连接，留空则手动填写地址）","default":"","required":false,"type":"mysql"},{"name":"db_host","label":"MySQL 地址（host[:port]）","default":"","required":true},{"name":"db_port","label":"MySQL 端口（自动带出，默认 3306）","default":"3306","required":true,"type":"hidden"},{"name":"db_admin_user","label":"MySQL 管理员账号（自动建库/建账号用）","default":"root","required":true},{"name":"db_admin_password","label":"MySQL 管理员密码（复用平台连接时自动带出）","default":"","required":false},{"name":"db_username","label":"数据库账号","default":"apollo","required":true},{"name":"db_password","label":"数据库密码（留空自动生成）","default":"","required":false},{"name":"config_port","label":"ConfigService 端口","default":"8080","required":true},{"name":"admin_port","label":"AdminService 端口","default":"8090","required":true},{"name":"image_config","label":"ConfigService 镜像","default":"apolloconfig/apollo-configservice:latest","required":true},{"name":"image_admin","label":"AdminService 镜像","default":"apolloconfig/apollo-adminservice:latest","required":true},{"name":"java_opts","label":"JVM 参数（两个服务共用）","default":"-Xms1024m -Xmx1024m","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/apollo","required":true},{"name":"client_image","label":"MySQL 客户端镜像","default":"mysql:8.0","required":false,"type":"hidden"}]`,
+		variables:   `[{"name":"db_conn","label":"MySQL 连接（选平台连接，留空则手动填写地址）","default":"","required":false,"type":"mysql"},{"name":"db_host","label":"MySQL 地址（host[:port]）","default":"","required":true},{"name":"db_port","label":"MySQL 端口（自动带出，默认 3306）","default":"3306","required":true,"type":"hidden"},{"name":"db_admin_user","label":"MySQL 管理员账号（自动建库/建账号用）","default":"root","required":true},{"name":"db_admin_password","label":"MySQL 管理员密码（复用平台连接时自动带出）","default":"","required":false},{"name":"db_username","label":"数据库账号","default":"apollo","required":true},{"name":"db_password","label":"数据库密码（留空自动生成）","default":"","required":false},{"name":"config_port","label":"ConfigService 端口","default":"8080","required":true},{"name":"admin_port","label":"AdminService 端口","default":"8090","required":true},{"name":"deploy_portal","label":"同时部署 Portal 管理界面","default":"yes","required":true,"type":"select","options":[{"value":"yes","label":"是（Config + Admin + Portal）"},{"value":"no","label":"否（只装 Config + Admin）"}]},{"name":"portal_port","label":"Portal 端口","default":"8070","required":true,"show_if":{"field":"deploy_portal","in":["yes"]}},{"name":"image_config","label":"ConfigService 镜像","default":"apolloconfig/apollo-configservice:2.5.2","required":true},{"name":"image_admin","label":"AdminService 镜像","default":"apolloconfig/apollo-adminservice:2.5.2","required":true},{"name":"image_portal","label":"Portal 镜像","default":"apolloconfig/apollo-portal:2.5.2","required":true,"show_if":{"field":"deploy_portal","in":["yes"]}},{"name":"java_opts","label":"JVM 参数（Config/Admin/Portal 共用）","default":"-Xms1024m -Xmx1024m","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/apollo","required":true},{"name":"client_image","label":"MySQL 客户端镜像","default":"mysql:8.0","required":false,"type":"hidden"}]`,
 		path:        "builtin/install-apollo.sh",
-		assets:      map[string]string{"APOLLO_SQL": "builtin/apollo-configdb.sql"},
+		assets:      map[string]string{"APOLLO_SQL": "builtin/apollo-configdb.sql", "APOLLO_PORTAL_SQL": "builtin/apollo-portaldb.sql"},
 		tags:        `["配置中心"]`,
-		services:    `[{"name":"Apollo ConfigService","url":"http://{{ip}}:{{config_port}}","web":true},{"name":"Apollo AdminService","url":"http://{{ip}}:{{admin_port}}","web":false}]`,
+		services:    `[{"name":"Apollo ConfigService","url":"http://{{ip}}:{{config_port}}","web":true},{"name":"Apollo AdminService","url":"http://{{ip}}:{{admin_port}}","web":false},{"name":"Apollo Portal","url":"http://{{ip}}:{{portal_port}}","web":true}]`,
 	},
 	{
 		name:        "部署 Eureka 注册中心",
@@ -264,7 +275,7 @@ var builtinTemplates = []builtinTemplate{
 		description: "docker compose 部署 Seata 分布式事务 Server（生成 application.yml 与 compose.yml 落盘）：注册中心二选一——Eureka（部署前自动探活）或 Nacos（含命名空间 / 账号，Nacos 2.x 会额外探测 gRPC 端口）；存储默认 MySQL（自动建 seata 库建账号并导入官方表结构，幂等），也可切成 file 零依赖模式；控制台账号密码可改，事务端口与控制台端口就绪检查。依赖 Docker。",
 		category:    "分布式事务",
 		requires:    requiresDocker,
-		variables:   `[{"name":"registry_type","label":"注册中心类型","default":"eureka","required":true,"type":"select","options":[{"value":"eureka","label":"Eureka"},{"value":"nacos","label":"Nacos"}]},{"name":"eureka_url","label":"Eureka 地址（选 eureka 时填，如 http://ip:8761）","default":"","required":false},{"name":"nacos_addr","label":"Nacos 地址（选 nacos 时填，如 ip:8848）","default":"","required":false},{"name":"nacos_namespace","label":"Nacos 命名空间（可空，默认 public）","default":"","required":false},{"name":"nacos_username","label":"Nacos 用户名","default":"nacos","required":false},{"name":"nacos_password","label":"Nacos 密码","default":"nacos","required":false},{"name":"store_mode","label":"存储模式","default":"db","required":true,"type":"select","options":[{"value":"db","label":"db（MySQL，自动建库建表）"},{"value":"file","label":"file（本地文件，零依赖）"}]},{"name":"db_conn","label":"MySQL 连接（选平台连接，留空则手动填写地址）","default":"","required":false,"type":"mysql"},{"name":"db_host","label":"MySQL 地址（host[:port]，store_mode=db 时必填）","default":"","required":false},{"name":"db_port","label":"MySQL 端口（自动带出，默认 3306）","default":"3306","required":true,"type":"hidden"},{"name":"db_admin_user","label":"MySQL 管理员账号","default":"root","required":false},{"name":"db_admin_password","label":"MySQL 管理员密码（复用平台连接时自动带出）","default":"","required":false},{"name":"db_username","label":"数据库账号","default":"seata","required":false},{"name":"db_password","label":"数据库密码（留空自动生成）","default":"","required":false},{"name":"console_user","label":"控制台用户名","default":"seata","required":true},{"name":"console_password","label":"控制台密码","default":"seata","required":true},{"name":"port","label":"事务服务端口","default":"8091","required":true},{"name":"console_port","label":"控制台端口","default":"7091","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/seata","required":true},{"name":"java_opts","label":"JVM 参数","default":"-Xms1024m -Xmx1024m","required":true},{"name":"image","label":"镜像","default":"apache/seata-server:latest","required":true},{"name":"client_image","label":"MySQL 客户端镜像","default":"mysql:8.0","required":false,"type":"hidden"}]`,
+		variables:   `[{"name":"registry_type","label":"注册中心类型","default":"eureka","required":true,"type":"select","options":[{"value":"eureka","label":"Eureka"},{"value":"nacos","label":"Nacos"}]},{"name":"registry_ip","label":"对外注册 IP（留空则用目标机 IP，客户端靠它连上来）","default":"","required":false},{"name":"eureka_url","label":"Eureka 地址（如 http://ip:8761，可省略协议，自动补 /eureka）","default":"","required":true,"show_if":{"field":"registry_type","in":["eureka"]}},{"name":"nacos_addr","label":"Nacos 地址（如 ip:8848）","default":"","required":true,"show_if":{"field":"registry_type","in":["nacos"]}},{"name":"nacos_namespace","label":"Nacos 命名空间（可空，默认 public）","default":"","required":false,"show_if":{"field":"registry_type","in":["nacos"]}},{"name":"nacos_username","label":"Nacos 用户名","default":"nacos","required":false,"show_if":{"field":"registry_type","in":["nacos"]}},{"name":"nacos_password","label":"Nacos 密码","default":"nacos","required":false,"show_if":{"field":"registry_type","in":["nacos"]}},{"name":"store_mode","label":"存储模式","default":"db","required":true,"type":"select","options":[{"value":"db","label":"db（MySQL，自动建库建表）"},{"value":"file","label":"file（本地文件，零依赖）"}]},{"name":"db_conn","label":"MySQL 连接（选平台连接，留空则手动填写地址）","default":"","required":false,"type":"mysql","show_if":{"field":"store_mode","in":["db"]}},{"name":"db_host","label":"MySQL 地址（host[:port]，或改用平台连接）","default":"","required":true,"show_if":{"field":"store_mode","in":["db"]}},{"name":"db_port","label":"MySQL 端口（自动带出，默认 3306）","default":"3306","required":true,"type":"hidden"},{"name":"db_admin_user","label":"MySQL 管理员账号","default":"root","required":false,"show_if":{"field":"store_mode","in":["db"]}},{"name":"db_admin_password","label":"MySQL 管理员密码（复用平台连接时自动带出）","default":"","required":false,"show_if":{"field":"store_mode","in":["db"]}},{"name":"db_username","label":"数据库账号","default":"seata","required":false,"show_if":{"field":"store_mode","in":["db"]}},{"name":"db_password","label":"数据库密码（留空自动生成）","default":"","required":false,"show_if":{"field":"store_mode","in":["db"]}},{"name":"console_user","label":"控制台用户名","default":"seata","required":true},{"name":"console_password","label":"控制台密码","default":"seata","required":true},{"name":"security_secret_key","label":"安全密钥（留空＝Seata 官方默认值；客户端须一致）","default":"","required":false},{"name":"port","label":"事务服务端口","default":"8091","required":true},{"name":"console_port","label":"控制台端口","default":"7091","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/seata","required":true},{"name":"java_opts","label":"JVM 参数","default":"-Xms1024m -Xmx1024m","required":true},{"name":"image","label":"镜像","default":"apache/seata-server:latest","required":true},{"name":"client_image","label":"MySQL 客户端镜像","default":"mysql:8.0","required":false,"type":"hidden"}]`,
 		path:        "builtin/install-seata.sh",
 		assets:      map[string]string{"SEATA_SQL": "builtin/seata-schema.sql"},
 		tags:        `["分布式事务"]`,
@@ -364,6 +375,16 @@ var builtinTemplates = []builtinTemplate{
 		variables:   `[{"name":"port","label":"HTTP 端口","default":"7001","required":true},{"name":"https_port","label":"HTTPS 端口","default":"7002","required":true},{"name":"home_dir","label":"数据目录（证书与数据库，请定期备份）","default":"/data/certd","required":true},{"name":"reset_admin_passwd","label":"重置管理员密码(yes/no)","default":"no","required":true},{"name":"image","label":"镜像","default":"registry.cn-shenzhen.aliyuncs.com/handsfree/certd:latest","required":true}]`,
 		services:    `[{"name":"Certd 控制台","url":"http://{{ip}}:{{port}}","web":true}]`,
 		path:        "builtin/install-certd.sh",
+	},
+	{
+		name:        "部署 Higress",
+		description: "docker compose 部署 Higress All-in-One（网关与控制台打包在同一镜像，生成 compose.yml 落盘）：8080 HTTP / 8443 HTTPS 网关入口、8001 控制台，配置经 /data 卷持久化，接入 middleware_net 共享网络，三个端口均可在第三步调整。首次访问控制台需初始化管理员账号。注意：官方将 All-in-One/Standalone 模式定位为本地测试场景、未在大规模生产验证，生产环境建议使用 K8s + Helm 云原生部署。依赖 Docker。",
+		category:    "Web·网关",
+		requires:    requiresDocker,
+		variables:   `[{"name":"http_port","label":"网关 HTTP 端口","default":"8080","required":true},{"name":"https_port","label":"网关 HTTPS 端口","default":"8443","required":true},{"name":"console_port","label":"控制台端口","default":"8001","required":true},{"name":"home_dir","label":"服务主目录","default":"/data/higress","required":true},{"name":"image","label":"镜像","default":"higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/all-in-one:latest","required":true}]`,
+		path:        "builtin/install-higress.sh",
+		tags:        `["网关"]`,
+		services:    `[{"name":"Higress 控制台","url":"http://{{ip}}:{{console_port}}","web":true},{"name":"Higress 网关 HTTP","url":"http://{{ip}}:{{http_port}}","web":false},{"name":"Higress 网关 HTTPS","url":"https://{{ip}}:{{https_port}}","web":false}]`,
 	},
 
 	// ===== K8s（target=k8s）：在控制面节点生成 manifest.yaml 并 kubectl apply =====

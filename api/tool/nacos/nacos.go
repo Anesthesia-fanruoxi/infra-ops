@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -28,10 +29,11 @@ import (
 type Handler struct {
 	repo    *repo.NacosRepo
 	cryptoS *crypto.Service
+	audit   *repo.AuditRepo
 }
 
-func NewHandler(r *repo.NacosRepo, cs *crypto.Service) *Handler {
-	return &Handler{repo: r, cryptoS: cs}
+func NewHandler(r *repo.NacosRepo, cs *crypto.Service, audit *repo.AuditRepo) *Handler {
+	return &Handler{repo: r, cryptoS: cs, audit: audit}
 }
 
 type upsertReq struct {
@@ -153,6 +155,52 @@ func (h *Handler) Delete(c *gin.Context) {
 		return
 	}
 	resp.OK(c, nil)
+}
+
+// Detail GET /api/nacos/:id/detail —— 连接详情，**含明文密码**。
+//
+// 与 mysql/redis 那些工具的口径一致：单机桌面形态、无对外端口，密码与主密钥同处一份本地数据，
+// 卡着不给看只会让「换个 Nacos 客户端登录」这种日常操作没处取密码。
+// 取明文是敏感动作，手工补一条审计（审计中间件只覆盖写方法）。
+func (h *Handler) Detail(c *gin.Context) {
+	conn, ok := h.getByID(c)
+	if !ok {
+		return
+	}
+	var pw string
+	if len(conn.EncryptedSecret) > 0 {
+		plain, err := h.cryptoS.Decrypt(conn.EncryptedSecret)
+		if err != nil {
+			resp.ErrHTTP(c, 500, resp.CodeInternal, "解密密码失败：主密钥可能已更换，请重新填写密码")
+			return
+		}
+		pw = string(plain)
+	}
+	h.auditReveal(conn)
+	resp.OK(c, gin.H{
+		"id": conn.ID, "name": conn.Name, "address": conn.Address,
+		"username": conn.Username, "password": pw,
+		"namespace": conn.Namespace, "remark": conn.Remark,
+		"created_at": conn.CreatedAt, "updated_at": conn.UpdatedAt,
+	})
+}
+
+// auditReveal 记录「看了哪条连接的明文密码」；消息里只放名称，不带密码本身。
+func (h *Handler) auditReveal(conn *model.NacosConn) {
+	if h.audit == nil {
+		return
+	}
+	err := h.audit.Create(&model.AuditLog{
+		Action:     "GET /nacos/:id/detail",
+		TargetType: "nacos",
+		TargetID:   conn.ID,
+		HTTPStatus: 200,
+		Code:       0,
+		Message:    "查看 Nacos 连接详情：" + conn.Name,
+	})
+	if err != nil {
+		log.Printf("audit nacos detail %d failed: %v", conn.ID, err)
+	}
 }
 
 // open 解密密码并建立客户端。

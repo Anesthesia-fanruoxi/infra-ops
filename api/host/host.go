@@ -2,6 +2,7 @@ package host
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"strings"
 
@@ -84,10 +85,8 @@ func (h *Handler) List(c *gin.Context) {
 	status := c.Query("status")
 	name := c.Query("name")
 	ip := c.Query("ip")
-	if keyword := strings.TrimSpace(c.Query("keyword")); keyword != "" && name == "" && ip == "" {
-		name, ip = keyword, keyword
-	}
-	page, pageSize := shared.ParsePage(c)
+	keyword := strings.TrimSpace(c.Query("keyword"))
+	page, pageSize := shared.ParsePageOrAll(c)
 	sortBy := c.Query("sort")
 	if sortBy != "" && sortBy != "name" && sortBy != "ip" {
 		sortBy = "name"
@@ -97,7 +96,7 @@ func (h *Handler) List(c *gin.Context) {
 		order = "asc"
 	}
 
-	items, total, err := h.hostRepo.List(tag, status, name, ip, sortBy, order, page, pageSize)
+	items, total, err := h.hostRepo.List(tag, status, name, ip, keyword, sortBy, order, page, pageSize)
 	if err != nil {
 		resp.ErrHTTP(c, 500, resp.CodeInternal, "查询主机失败")
 		return
@@ -158,7 +157,7 @@ func (h *Handler) Create(c *gin.Context) {
 	id, err := h.hostRepo.Create(host)
 	if err != nil {
 		if shared.IsDuplicateErr(err) {
-			resp.Fail(c, resp.CodeConflict, "主机已存在（IP:端口 重复，或名称与他人冲突）")
+			resp.Fail(c, resp.CodeConflict, shared.HostDuplicateMsg(err))
 			return
 		}
 		resp.ErrHTTP(c, 500, resp.CodeInternal, "创建主机失败")
@@ -206,7 +205,7 @@ func (h *Handler) Update(c *gin.Context) {
 
 	if err := h.hostRepo.Update(id, req.Name, req.IP, req.Port, req.Tag, req.TagsJSON, req.Remark, req.CredentialID); err != nil {
 		if shared.IsDuplicateErr(err) {
-			resp.Fail(c, resp.CodeConflict, "主机已存在（IP:端口 重复，或名称与他人冲突）")
+			resp.Fail(c, resp.CodeConflict, shared.HostDuplicateMsg(err))
 			return
 		}
 		resp.ErrHTTP(c, 500, resp.CodeInternal, "更新主机失败")
@@ -286,6 +285,18 @@ func (h *Handler) Test(c *gin.Context) {
 		return
 	}
 
+	// accept_new_key：指纹变更时先清掉旧 TOFU 记录，再按首次连接重新信任
+	if c.Query("accept_new_key") == "1" || c.Query("accept_new_key") == "true" {
+		port := host.Port
+		if port == 0 {
+			port = 22
+		}
+		addr := fmt.Sprintf("%s:%d", host.IP, port)
+		if err := h.sshC.ForgetHostKey(addr); err != nil {
+			log.Printf("forget host key %s: %v", addr, err)
+		}
+	}
+
 	result, code := h.testConnection(host)
 	if code != 0 {
 		resp.Fail(c, code, connectionFailMsg(code))
@@ -297,13 +308,25 @@ func (h *Handler) Test(c *gin.Context) {
 	if err := h.hostRepo.UpdateProbeResult(id, "online", int(result.LatencyMs), string(infoJSON)); err != nil {
 		log.Printf("update probe result: %v", err)
 	}
+	// 与后台巡检一致：台账名跟随系统主机名，其它页面读 name 才能与列表一致
+	if hn := strings.TrimSpace(result.Info.Hostname); hn != "" && hn != host.Name {
+		if err := h.hostRepo.Rename(id, hn); err != nil {
+			log.Printf("test: 同步主机名 %s -> %s: %v", host.Name, hn, err)
+		} else {
+			host.Name = hn
+		}
+	}
 
 	if h.bus != nil {
 		h.bus.Publish(eventbus.TopicHostStatus, map[string]interface{}{
 			"id": id, "status": "online", "latency_ms": result.LatencyMs, "info_json": string(infoJSON),
 		})
 	}
-	resp.OK(c, result)
+	resp.OK(c, gin.H{
+		"latency_ms": result.LatencyMs,
+		"info":       result.Info,
+		"name":       host.Name,
+	})
 }
 
 // normalizeHostTags 多标签归一：去空白、去重、单个限 24 字、最多 10 个。

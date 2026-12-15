@@ -19,7 +19,8 @@ const orchBaseCols = `o.id,o.name,o.description,o.exec_mode,o.enabled,o.created_
 	(SELECT COUNT(*) FROM orchestration_steps s WHERE s.orchestration_id=o.id) AS step_count`
 
 const orchCols = orchBaseCols + `,
-	r.id AS last_run_id, r.status AS last_run_status, r.ok_hosts, r.fail_hosts, r.total_hosts`
+	r.id AS last_run_id, r.status AS last_run_status, r.ok_hosts, r.fail_hosts, r.total_hosts,
+	(SELECT COUNT(*) FROM orchestration_run_steps ps WHERE ps.run_id=r.id AND ps.status='pending') AS pending_steps`
 
 // List 全量任务记录列表（数量小，不分页）。
 // 每条记录 LEFT JOIN 最近一次运行（id 最大），派生：
@@ -45,10 +46,10 @@ func (r *OrchestrationRepo) List(stateFilter string) ([]model.Orchestration, err
 		var o model.Orchestration
 		var lastRunID sql.NullInt64
 		var lastStatus sql.NullString
-		var okH, failH, totalH sql.NullInt64
+		var okH, failH, totalH, pendingH sql.NullInt64
 		if err := rows.Scan(&o.ID, &o.Name, &o.Description, &o.ExecMode, &o.Enabled,
 			&o.CreatedAt, &o.UpdatedAt, &o.StepCount,
-			&lastRunID, &lastStatus, &okH, &failH, &totalH); err != nil {
+			&lastRunID, &lastStatus, &okH, &failH, &totalH, &pendingH); err != nil {
 			return nil, err
 		}
 		o.LastRunID = lastRunID.Int64
@@ -56,6 +57,7 @@ func (r *OrchestrationRepo) List(stateFilter string) ([]model.Orchestration, err
 		o.OkHosts = int(okH.Int64)
 		o.FailHosts = int(failH.Int64)
 		o.TotalHosts = int(totalH.Int64)
+		o.PendingSteps = int(pendingH.Int64)
 		if !lastStatus.Valid || lastStatus.String == "" {
 			o.State = "not_started"
 		} else if lastStatus.String == "running" {
@@ -326,6 +328,70 @@ func (r *OrchestrationRepo) SkipRemaining(runID, hostID int64, afterSeq int) err
 	return err
 }
 
+// PrepareRerun 把一次已结束运行里「未成功」的明细重置为待执行，供重跑失败步骤。
+//
+// 成功单元保持 success 不动：引擎只执行 pending/failed/running 行，重跑时自然不会重跑它们，
+// 于是「已成功的步骤自动跳过」不需要额外状态，也不会把已装好的组件再装一遍。
+// 同一事务里先用 status<>'running' 抢占运行状态：并发点两次只有一次能进来。
+// 返回重置的明细行数与涉及的步骤号（调用方按步骤写分界日志）。
+func (r *OrchestrationRepo) PrepareRerun(runID int64) (int64, []int, error) {
+	tx, err := store.DB.Begin()
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.Exec(
+		`UPDATE orchestration_runs SET status='running', ok_hosts=0, fail_hosts=0, finished_at=NULL
+		 WHERE id=? AND status<>'running'`, runID)
+	if err != nil {
+		return 0, nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var one int
+		if err := tx.QueryRow(`SELECT 1 FROM orchestration_runs WHERE id=?`, runID).Scan(&one); err == sql.ErrNoRows {
+			return 0, nil, fmt.Errorf("运行记录不存在")
+		}
+		return 0, nil, fmt.Errorf("任务正在运行，无需重跑")
+	}
+
+	// 失败 / 跳过（因前序失败被连带跳过）/ 中断（进程退出留下的 pending、running）都要重跑；
+	// success 不动。清掉上一次的 error/output/时间戳，重跑结果由引擎重新写入，历史看日志。
+	res, err = tx.Exec(
+		`UPDATE orchestration_run_steps
+		 SET status='pending', attempt=0, output='', error='', started_at=NULL, finished_at=NULL
+		 WHERE run_id=? AND status IN ('failed','skipped','pending','running')`, runID)
+	if err != nil {
+		return 0, nil, err
+	}
+	reset, _ := res.RowsAffected()
+	if reset == 0 {
+		return 0, nil, fmt.Errorf("没有需要重跑的步骤（全部已成功）")
+	}
+
+	rows, err := tx.Query(
+		`SELECT DISTINCT seq FROM orchestration_run_steps WHERE run_id=? AND status='pending' ORDER BY seq`, runID)
+	if err != nil {
+		return 0, nil, err
+	}
+	seqs := []int{}
+	for rows.Next() {
+		var seq int
+		if err := rows.Scan(&seq); err != nil {
+			rows.Close()
+			return 0, nil, err
+		}
+		seqs = append(seqs, seq)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, nil, err
+	}
+	rows.Close()
+
+	return reset, seqs, tx.Commit()
+}
+
 // FinishRun 汇总主机成败并落终态。一台主机存在 failed 步骤即失败。
 func (r *OrchestrationRepo) FinishRun(runID int64) (string, error) {
 	var failN, okN sql.NullInt64
@@ -355,14 +421,17 @@ func (r *OrchestrationRepo) FinishRun(runID int64) (string, error) {
 	return status, uerr
 }
 
-// GetRun 单条运行记录。
+// GetRun 单条运行记录（附待执行单元数）。
 func (r *OrchestrationRepo) GetRun(id int64) (*model.OrchestrationRun, error) {
 	it := &model.OrchestrationRun{}
 	err := store.DB.QueryRow(
-		`SELECT id,orchestration_id,name,exec_mode,status,total_hosts,ok_hosts,fail_hosts,trigger_type,created_at,finished_at
+		`SELECT id,orchestration_id,name,exec_mode,status,total_hosts,ok_hosts,fail_hosts,trigger_type,
+			created_at,finished_at,
+			(SELECT COUNT(*) FROM orchestration_run_steps ps WHERE ps.run_id=orchestration_runs.id AND ps.status='pending')
 		 FROM orchestration_runs WHERE id=?`, id).
 		Scan(&it.ID, &it.OrchestrationID, &it.Name, &it.ExecMode, &it.Status,
-			&it.TotalHosts, &it.OkHosts, &it.FailHosts, &it.TriggerType, &it.CreatedAt, &it.FinishedAt)
+			&it.TotalHosts, &it.OkHosts, &it.FailHosts, &it.TriggerType, &it.CreatedAt, &it.FinishedAt,
+			&it.PendingSteps)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -370,6 +439,57 @@ func (r *OrchestrationRepo) GetRun(id int64) (*model.OrchestrationRun, error) {
 		return nil, err
 	}
 	return it, nil
+}
+
+// LatestRun 编排最近一次运行（没有则返回 nil）。
+func (r *OrchestrationRepo) LatestRun(orchID int64) (*model.OrchestrationRun, error) {
+	var id int64
+	err := store.DB.QueryRow(
+		`SELECT id FROM orchestration_runs WHERE orchestration_id=? ORDER BY id DESC LIMIT 1`, orchID).Scan(&id)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return r.GetRun(id)
+}
+
+// SyncRunStepRows 把定义里新增的「步骤×主机」补成 pending 明细，并删掉已从定义移除的 pending 明细。
+//
+// 只动 pending：已成功/已失败的单元保持原状（继续执行时引擎据此跳过或重试）。
+// delIDs 只会来自「仍是 pending、且已从编排定义里删除」的尾部新增步骤，调用方负责判定。
+func (r *OrchestrationRepo) SyncRunStepRows(runID int64, add []model.OrchestrationRunStep, delIDs []int64) error {
+	if len(add) == 0 && len(delIDs) == 0 {
+		return nil
+	}
+	tx, err := store.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, st := range add {
+		if _, err := tx.Exec(
+			`INSERT INTO orchestration_run_steps(run_id,host_id,host_name,host_ip,seq,template_id,template_name,status)
+			 VALUES(?,?,?,?,?,?,?,'pending')`,
+			runID, st.HostID, st.HostName, st.HostIP, st.Seq, st.TemplateID, st.TemplateName); err != nil {
+			return fmt.Errorf("append run step seq=%d host=%d: %w", st.Seq, st.HostID, err)
+		}
+	}
+	for _, id := range delIDs {
+		if _, err := tx.Exec(
+			`DELETE FROM orchestration_run_steps WHERE id=? AND run_id=? AND status='pending'`, id, runID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(
+		`UPDATE orchestration_runs
+		 SET total_hosts=(SELECT COUNT(DISTINCT host_id) FROM orchestration_run_steps WHERE run_id=?)
+		 WHERE id=?`, runID, runID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // CleanupRunsBefore 清理超期已结束的任务记录（连带运行与明细）。

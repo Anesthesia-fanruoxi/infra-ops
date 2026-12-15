@@ -128,10 +128,10 @@ window.StackFormBigdataRoles = {
           <div v-for="r in grp.roles" :key="r.key" class="stk-bd-ha-row" :class="{'role-conflict': rowConflict(grp, r)}">
             <span class="stk-bd-ha-role">{{r.label}}<b v-if="r.required && !r.multi">*</b></span>
             <el-select v-if="r.multi" v-model="ctx.masters[r.key]" multiple collapse-tags :collapse-tags-tooltip="true" :placeholder="haPlaceholder(r)" size="small" class="stk-bd-ha-select">
-              <el-option v-for="h in ctx.selectedHosts" :key="h.id" :label="h.name + '（' + h.ip + '）'" :value="h.id" />
+              <el-option v-for="h in ctx.selectedHosts" :key="h.id" :label="ctx.hostOpt(h)" :value="h.id" />
             </el-select>
             <el-select v-else v-model="ctx.masters[r.key]" clearable :placeholder="haPlaceholder(r)" size="small" class="stk-bd-ha-select">
-              <el-option v-for="h in ctx.selectedHosts" :key="h.id" :label="h.name + '（' + h.ip + '）'" :value="h.id" />
+              <el-option v-for="h in ctx.selectedHosts" :key="h.id" :label="ctx.hostOpt(h)" :value="h.id" />
             </el-select>
           </div>
         </div>
@@ -160,7 +160,7 @@ window.StackFormBigdataRoles = {
     <div v-for="c in roleComps" :key="c.key" class="stk-bd-role-item">
       <span class="stk-bd-role-label">{{c.label}}<b v-if="c.key==='hdfs' && ctx.wizardOp==='create'">*</b></span>
       <el-select v-model="ctx.masters[c.key]" :clearable="!(c.key==='hdfs' && ctx.wizardOp==='create')" :placeholder="rolePlaceholder(c)" size="small" style="flex:1">
-        <el-option v-for="h in ctx.selectedHosts" :key="h.id" :label="h.name + '（' + h.ip + '）'" :value="h.id" />
+        <el-option v-for="h in ctx.selectedHosts" :key="h.id" :label="ctx.hostOpt(h)" :value="h.id" />
       </el-select>
     </div>
   </div>

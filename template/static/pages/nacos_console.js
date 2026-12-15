@@ -23,6 +23,8 @@ window.NacosConsole = {
         <el-button text @click="openImport"><el-icon style="margin-right:4px"><Download /></el-icon>引入配置</el-button>
         <el-button text @click="openCompose"><el-icon style="margin-right:4px"><Sort /></el-icon>编排</el-button>
       </template>
+      <!-- 成员对比：直接看合并空间里哪几条不一致，选定标准后发布到另一份 -->
+      <el-button v-if="isMerged && mergeMemberCount >= 2" text @click="openMergeCompare"><el-icon style="margin-right:4px"><CopyDocument /></el-icon>对比成员</el-button>
       <el-button text @click="reloadAll"><el-icon style="margin-right:4px"><Refresh /></el-icon>刷新</el-button>
       <!-- 合并空间不提供新建入口：那里只允许编辑已收录的配置 -->
       <el-button v-if="!isMerged" type="primary" @click="openNew">新建配置</el-button>
@@ -355,8 +357,8 @@ window.NacosConsole = {
       <el-button type="primary" :loading="saving" @click="doPublish">确认发布</el-button>
     </template>
   </el-dialog>
-  <!-- 成员对比 / 合并：左边一份、右边一份、中间是可直接编辑的最终版本 -->
-  <el-dialog v-model="cmpDlg" width="94%" top="3vh" append-to-body :close-on-click-modal="false" :before-close="beforeCloseCompare" :title="cmpTitle">
+  <!-- 成员对比：两栏直比，选定一份直接应用；发布即写入全部成员 -->
+  <el-dialog v-model="cmpDlg" width="94%" top="3vh" append-to-body :close-on-click-modal="false" :title="cmpTitle">
     <div class="nacos-cmp-bar">
       <div class="nacos-cmp-pick">
         <span class="nacos-cmp-label">左侧</span>
@@ -380,7 +382,7 @@ window.NacosConsole = {
     </div>
     <div class="nacos-cmp-hint">{{ cmpHint }}</div>
 
-    <div class="nacos-merge3" :class="{ 'is-two': !cmpFromDetail }">
+    <div class="nacos-merge3 is-two">
       <!-- 左：某一侧原样 -->
       <div class="nacos-merge3-pane">
         <div class="nacos-merge3-head">
@@ -392,12 +394,9 @@ window.NacosConsole = {
             <tbody>
               <tr v-for="(row, i) in cmpRows" :key="i" :class="'nacos-diff-row ' + row.type">
                 <template v-if="row.type === 'fold'">
-                  <td colspan="3" class="nacos-diff-fold">⋯ {{ row.count }} 行相同 ⋯</td>
+                  <td colspan="2" class="nacos-diff-fold">⋯ {{ row.count }} 行相同 ⋯</td>
                 </template>
                 <template v-else>
-                  <td class="nacos-merge3-apply">
-                    <button v-if="cmpHunkAt[i]" type="button" class="nacos-apply-btn" title="把右侧这一块插入到中间" @click="applyHunk(cmpHunkAt[i], 'right')">→</button>
-                  </td>
                   <td class="nacos-diff-ln">{{ row.oldLn }}</td>
                   <td class="nacos-diff-old"><pre>{{ row.oldText }}</pre></td>
                 </template>
@@ -405,24 +404,6 @@ window.NacosConsole = {
             </tbody>
           </table>
           <div v-if="!cmpRows.length" class="nacos-empty-list">（空）</div>
-        </div>
-      </div>
-
-      <!-- 中：合并结果，可直接编辑；发布的就是这里的内容 -->
-      <div v-if="cmpFromDetail" class="nacos-merge3-pane nacos-merge3-mid">
-        <div class="nacos-merge3-head">
-          <span class="nacos-merge3-name">合并结果</span>
-          <span class="nacos-cmp-md5">可编辑 · 发布这一份</span>
-          <span class="nacos-merge3-take">
-            <el-button text size="small" :disabled="!cmpCanUse(cmpLeftNs)" @click="cmpTakeSide(cmpLeftNs)">← 用左侧</el-button>
-            <el-button text size="small" :disabled="!cmpCanUse(cmpRightNs)" @click="cmpTakeSide(cmpRightNs)">用右侧 →</el-button>
-          </span>
-        </div>
-        <div class="nacos-merge3-mid-body">
-          <div class="nacos-merge3-gutter" ref="cmpGutter">
-            <div v-for="n in cmpLineCount" :key="n">{{ n }}</div>
-          </div>
-          <textarea v-model="cmpContent" class="nacos-merge3-editor" spellcheck="false" wrap="off" @scroll="syncMidScroll"></textarea>
         </div>
       </div>
 
@@ -437,12 +418,9 @@ window.NacosConsole = {
             <tbody>
               <tr v-for="(row, i) in cmpRows" :key="i" :class="'nacos-diff-row ' + row.type">
                 <template v-if="row.type === 'fold'">
-                  <td colspan="3" class="nacos-diff-fold">⋯ {{ row.count }} 行相同 ⋯</td>
+                  <td colspan="2" class="nacos-diff-fold">⋯ {{ row.count }} 行相同 ⋯</td>
                 </template>
                 <template v-else>
-                  <td class="nacos-merge3-apply">
-                    <button v-if="cmpHunkAt[i]" type="button" class="nacos-apply-btn" title="把左侧这一块插入到中间" @click="applyHunk(cmpHunkAt[i], 'left')">←</button>
-                  </td>
                   <td class="nacos-diff-ln">{{ row.newLn }}</td>
                   <td class="nacos-diff-new"><pre>{{ row.newText }}</pre></td>
                 </template>
@@ -455,10 +433,114 @@ window.NacosConsole = {
     </div>
 
     <template #footer>
-      <span v-if="cmpFromDetail" class="nacos-cmp-foot-tip">发布后写入全部 {{ mergeMemberCount }} 个成员，覆盖各自当前的配置</span>
-      <el-button @click="closeCompare">{{ cmpFromDetail ? '返回修改' : '关闭' }}</el-button>
-      <el-button v-if="cmpFromDetail" type="primary" :loading="saving" @click="publishCompare">发布合并结果</el-button>
+      <span class="nacos-cmp-foot-tip">应用其中一份：发布到全部 {{ mergeMemberCount }} 个成员，覆盖各自当前的配置</span>
+      <el-button @click="cmpDlg = false">关闭</el-button>
+      <el-button :disabled="!cmpCanUse(cmpLeftNs)" :loading="saving" @click="publishCmpSide(cmpLeftNs)">应用左侧</el-button>
+      <el-button type="primary" :disabled="!cmpCanUse(cmpRightNs)" :loading="saving" @click="publishCmpSide(cmpRightNs)">应用右侧</el-button>
     </template>
+  </el-dialog>
+
+  <!-- 成员对比：直接用合并空间已有的 candidates / config 对比结果，只列不一致项；
+       人工为每条选一份做标准，发布时把标准那份写到另一份 -->
+  <el-dialog v-model="mcDlg" width="92%" top="4vh" append-to-body :close-on-click-modal="false" title="对比成员 · 不一致清单">
+    <div class="nacos-cmp-bar">
+      <div class="nacos-cmp-pick">
+        <span class="nacos-cmp-label">左侧</span>
+        <el-select v-model="mcLeftNs" size="small" @change="loadMergeCompare">
+          <el-option v-for="ns in mcMembers" :key="'ml' + ns" :label="nsName(ns)" :value="ns" :disabled="ns === mcRightNs" />
+        </el-select>
+      </div>
+      <div class="nacos-diff-tip nacos-cmp-stats">
+        <span class="nacos-diff-stat mod">不一致 {{ mcSummary.diff }}</span>
+        <span class="nacos-diff-stat del">仅左 {{ mcSummary.left_only }}</span>
+        <span class="nacos-diff-stat add">仅右 {{ mcSummary.right_only }}</span>
+        <span class="nacos-diff-stat">无法判定 {{ mcSummary.unknown }}</span>
+        <span class="nacos-diff-scope">一致 {{ mcSummary.same }} / 共 {{ mcSummary.total }} 条</span>
+      </div>
+      <div class="nacos-cmp-pick">
+        <span class="nacos-cmp-label">右侧</span>
+        <el-select v-model="mcRightNs" size="small" @change="loadMergeCompare">
+          <el-option v-for="ns in mcMembers" :key="'mr' + ns" :label="nsName(ns)" :value="ns" :disabled="ns === mcLeftNs" />
+        </el-select>
+        <el-button text size="small" :loading="mcLoading" @click="loadMergeCompare"><el-icon><Refresh /></el-icon></el-button>
+      </div>
+    </div>
+    <div class="nacos-cmp-hint">
+      用合并空间已有的对比结果，只列不一致项。给每条选一份「标准」，发布时把标准那份的正文写到另一份
+      （另一份没有就新建）；对比只读，不会删除任何配置。
+    </div>
+
+    <div class="nacos-nscmp-list" v-loading="mcLoading">
+      <table class="nacos-nscmp-table">
+        <thead>
+          <tr>
+            <th>配置</th>
+            <th style="width:100px">状态</th>
+            <th style="width:150px">{{ nsName(mcLeftNs) }}</th>
+            <th style="width:150px">{{ nsName(mcRightNs) }}</th>
+            <th style="width:250px">以哪份为标准</th>
+            <th style="width:80px"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="it in mcItems" :key="it.group + '@' + it.data_id">
+            <td>
+              <div class="nacos-nscmp-id">{{ it.data_id }}</div>
+              <div class="nacos-nscmp-meta mono">{{ it.group }} · {{ it.type || 'text' }}</div>
+            </td>
+            <td><span class="nacos-state" :class="'nacos-state--' + it._state">{{ mcStateText(it._state) }}</span></td>
+            <td class="nacos-nscmp-md5 mono">{{ mcMd5(it, mcLeftNs) }}</td>
+            <td class="nacos-nscmp-md5 mono">{{ mcMd5(it, mcRightNs) }}</td>
+            <td>
+              <el-radio-group v-model="it.pick" size="small">
+                <el-radio-button value="left" :disabled="!mcExists(it, mcLeftNs)">以左为准</el-radio-button>
+                <el-radio-button value="right" :disabled="!mcExists(it, mcRightNs)">以右为准</el-radio-button>
+              </el-radio-group>
+            </td>
+            <td><el-button text size="small" @click="openMcDiff(it)">差异</el-button></td>
+          </tr>
+        </tbody>
+      </table>
+      <div v-if="!mcLoading && !mcItems.length" class="nacos-empty-list">两份内容完全一致，没有需要处理的不一致项</div>
+    </div>
+
+    <template #footer>
+      <span class="nacos-cmp-foot-tip">已选 {{ mcPicked.length }} 条 · 发布会覆盖目标侧同名配置，不删除多余配置</span>
+      <el-button text size="small" @click="pickMcAll('left')">全部以左为准</el-button>
+      <el-button text size="small" @click="pickMcAll('right')">全部以右为准</el-button>
+      <el-button @click="mcDlg = false">关闭</el-button>
+      <el-button type="primary" :loading="mcPublishing" :disabled="!mcPicked.length" @click="publishMc">
+        发布选定的 {{ mcPicked.length }} 条
+      </el-button>
+    </template>
+  </el-dialog>
+
+  <!-- 单条差异：两侧正文逐行对照，只读 -->
+  <el-dialog v-model="mcDiffDlg" width="88%" top="4vh" append-to-body :title="mcDiffTitle">
+    <div class="nacos-diff-tip">
+      <span class="nacos-diff-stat del">← {{ nsName(mcLeftNs) }}</span>
+      <span class="nacos-diff-stat add">{{ nsName(mcRightNs) }} →</span>
+      <span class="nacos-diff-scope">{{ mcDiffScope }}</span>
+    </div>
+    <div class="nacos-diff-body">
+      <table class="nacos-diff-table">
+        <tbody>
+          <tr v-for="(row, i) in mcDiffRows" :key="i" :class="'nacos-diff-row ' + row.type">
+            <template v-if="row.type === 'fold'">
+              <td colspan="4" class="nacos-diff-fold">⋯ 省略 {{ row.count }} 行相同内容 ⋯</td>
+            </template>
+            <template v-else>
+              <td class="nacos-diff-ln">{{ row.oldLn }}</td>
+              <td class="nacos-diff-old"><pre>{{ row.oldText }}</pre></td>
+              <td class="nacos-diff-ln">{{ row.newLn }}</td>
+              <td class="nacos-diff-new"><pre>{{ row.newText }}</pre></td>
+            </template>
+          </tr>
+        </tbody>
+      </table>
+      <div v-if="!mcDiffRows.length" class="nacos-empty-list">读取不到两侧内容</div>
+    </div>
+    <template #footer><el-button @click="mcDiffDlg = false">关闭</el-button></template>
   </el-dialog>
 </div>`,
   data() {
@@ -472,7 +554,11 @@ window.NacosConsole = {
       findOpen: false, findInput: '', findKw: '', findIdx: 0, findTotal: 0,
       diffDlg: false, diffRows: [], diffStats: { added: 0, removed: 0, modified: 0 },
       cmpDlg: false, cmpLeftNs: '', cmpRightNs: '', cmpRows: [], cmpStats: { added: 0, removed: 0, modified: 0 },
-      cmpCtx: null, cmpFromDetail: true, cmpContent: '', cmpBase: '', cmpHunkAt: {},
+      cmpCtx: null,
+      // 成员对比（不一致清单）：直接吃合并空间已有的 candidates / config 结果
+      mcDlg: false, mcLoading: false, mcPublishing: false, mcLeftNs: '', mcRightNs: '',
+      mcItems: [], mcSummary: { total: 0, same: 0, diff: 0, partial: 0, unknown: 0 },
+      mcDiffDlg: false, mcDiffTitle: '', mcDiffRows: [], mcDiffScope: '',
       createDlg: false, createForm: { name: '', namespaces: [] },
       importDlg: false, importKw: '', importing: false, candidates: [], importPicked: [],
       composeDlg: false, composeItems: [],
@@ -555,8 +641,15 @@ window.NacosConsole = {
     lineTotal() { return this.displayText ? this.displayText.split('\n').length : 0 },
     sizeText() { return ConfigHl.sizeText(this.hasContent ? this.detail.content : '') },
     importable() { return this.candidates.filter((c) => c.selectable && !c.imported) },
+    mcMembers() { return this.activeMerged ? this.activeMerged.namespaces : [] },
+    // 只统计"标准侧真的存在"的选择：另一侧缺失的条目不能选它当标准
+    mcPicked() {
+      return this.mcItems.filter((it) => {
+        if (!it.pick) return false
+        return this.mcExists(it, it.pick === 'left' ? this.mcLeftNs : this.mcRightNs)
+      })
+    },
     cmpSides() { return (this.cmpCtx && this.cmpCtx.sides) ? this.cmpCtx.sides : [] },
-    cmpLineCount() { return String(this.cmpContent || '').split('\n').length },
     cmpTitle() {
       const d = this.cmpCtx
       return d && d.data_id ? ('对比成员配置 · ' + d.data_id + '（' + d.group + '）') : '对比成员配置'
@@ -565,11 +658,9 @@ window.NacosConsole = {
       const l = this.cmpSide(this.cmpLeftNs)
       const r = this.cmpSide(this.cmpRightNs)
       if (!l || !r) return ''
-      if (!l.exists || !r.exists) return '有一侧没有这份配置：按整份新增 / 删除处理。'
+      if (!l.exists || !r.exists) return '有一侧没有这份配置：只能应用存在的那一份，另一侧会按新建处理。'
       if (!this.cmpStats.added && !this.cmpStats.removed && !this.cmpStats.modified) return '两侧内容完全一致。'
-      return this.cmpFromDetail
-        ? '左右是各成员的原样内容（红 = 左侧独有或被改，绿 = 右侧对应内容）。差异块旁边的 → / ← 只把这一块插入中间；也能整体套用某一侧或直接改；发布的就是中间这份。'
-        : '红色是左侧独有或被改动的行，绿色是右侧的对应内容。这条配置还没引入：去对应命名空间把内容统一后再引入。'
+      return '红色是左侧独有或被改动的行，绿色是右侧的对应内容。选一份作为标准，点击「应用左侧 / 应用右侧」发布到全部成员。'
     },
     editLineCount() { return String(this.content || '').split('\n').length },
     // 编辑态高亮层：与 textarea 内容必须逐字符一致，否则光标与文字会错位
@@ -1005,7 +1096,9 @@ window.NacosConsole = {
       this.findTotal = 0
       try {
         const r = await api.get('/nacos/' + this.conn.id + this.scopePath() + '/config', {
-          params: { ...this.scopeQuery(), data_id: it.data_id, group: it.group }
+          // 合并空间读详情要逐个成员回源，成员多 / Nacos 慢时 15s 默认超时不够
+          params: { ...this.scopeQuery(), data_id: it.data_id, group: it.group },
+          timeout: this.isMerged ? 60000 : 15000
         })
         if (r.code === 0) {
           this.detail = r.data
@@ -1037,22 +1130,21 @@ window.NacosConsole = {
     },
     cancelEdit() { this.content = this.detail?.content || ''; this.editing = false },
 
-    // ---- 成员对比 / 合并（左右只读，中间可编辑；只有中间那份会被发布）----
+    // ---- 成员对比：左右两栏直比，选定一份直接应用并发布到全部成员 ----
     openCompare(leftNs) {
       this.cmpCtx = this.detail
-      this.cmpFromDetail = true
       this.showCompare(leftNs)
     },
-    // 引入弹窗里的候选：不在合并空间里也能先看清差在哪，再决定要不要去统一
+    // 引入弹窗里的候选：不在合并空间里也能先看清差在哪，再决定应用哪一份
     async compareCandidate(c) {
       if (!this.activeMerged) return
       this.cmpCtx = null
-      this.cmpFromDetail = false
       try {
         const r = await api.get('/nacos/' + this.conn.id + '/merged-ns/' + this.activeMerged.id + '/config', {
-          params: { data_id: c.data_id, group: c.group }
+          params: { data_id: c.data_id, group: c.group },
+          timeout: 60000
         })
-        if (r.code !== 0) return
+        if (r.code !== 0) { ElMessage.error(r.message); return }
         this.cmpCtx = r.data
         this.showCompare()
       } catch (e) { /* 拦截器已提示 */ }
@@ -1067,9 +1159,6 @@ window.NacosConsole = {
         || sides[1]
       this.cmpLeftNs = base.namespace
       this.cmpRightNs = other.namespace
-      // 中间默认就是主侧内容：多数情况只需在它上面改几行，或直接整体套用另一侧
-      this.cmpContent = base.content || ''
-      this.cmpBase = this.cmpContent
       this.cmpDlg = true
       this.buildCompare()
     },
@@ -1094,99 +1183,8 @@ window.NacosConsole = {
       const d = ConfigDiff.compute((l && l.content) || '', (r && r.content) || '')
       this.cmpRows = d.rows
       this.cmpStats = d.stats
-      // 把连续的非 same 行归成一块：块首行在左右两栏各放一个箭头，逐块插入到中间
-      const hunks = {}
-      let cur = null
-      d.rows.forEach((row, i) => {
-        if (row.type === 'same' || row.type === 'fold') { cur = null; return }
-        if (!cur) {
-          cur = { at: i, rows: [], leftLines: [], rightLines: [] }
-          hunks[i] = cur
-        }
-        cur.rows.push(row)
-        if (row.oldLn !== '') cur.leftLines.push(row.oldText)
-        if (row.newLn !== '') cur.rightLines.push(row.newText)
-      })
-      this.cmpHunkAt = hunks
     },
-    // 中间栏：整份套用某一侧，之后还可以继续手改
-    cmpTakeSide(ns) {
-      const s = this.cmpSide(ns)
-      if (!s || !s.exists) return
-      this.cmpContent = s.content || ''
-    },
-    // 中间内容和左侧行号的对应：中间默认就是左侧，用户改过之后用行级 diff 重新对齐
-    cmpLineMap() {
-      const splitLines = (s) => {
-        const t = String(s == null ? '' : s).replace(/\r\n?/g, '\n')
-        return t === '' ? [] : t.split('\n')
-      }
-      const left = splitLines((this.cmpSide(this.cmpLeftNs) || {}).content || '')
-      const mid = splitLines(this.cmpContent)
-      const rows = ConfigDiff.compute(left.join('\n'), mid.join('\n')).rows
-      const map = new Map()
-      let lastL = 0
-      let lastM = 0
-      for (const r of rows) {
-        if (r.type === 'fold') {
-          for (let k = 1; k <= r.count; k++) map.set(lastL + k, lastM + k)
-          lastL += r.count
-          lastM += r.count
-          continue
-        }
-        if (r.oldLn !== '' && r.newLn !== '') {
-          map.set(r.oldLn, r.newLn)
-          lastL = r.oldLn
-          lastM = r.newLn
-        } else if (r.oldLn !== '') {
-          lastL = r.oldLn
-        } else if (r.newLn !== '') {
-          lastM = r.newLn
-        }
-      }
-      return map
-    },
-    // 逐块采纳：把某一侧的这一块写进中间（只改编辑区，不发布）
-    applyHunk(hunk, side) {
-      if (!hunk || !this.cmpFromDetail) return
-      const splitLines = (s) => {
-        const t = String(s == null ? '' : s).replace(/\r\n?/g, '\n')
-        return t === '' ? [] : t.split('\n')
-      }
-      const mid = splitLines(this.cmpContent)
-      const map = this.cmpLineMap()
-      const olds = hunk.rows.filter((r) => r.oldLn !== '').map((r) => r.oldLn)
-      let i
-      let j
-      if (olds.length) {
-        const mL = map.get(Math.min.apply(null, olds))
-        const mR = map.get(Math.max.apply(null, olds))
-        if (!mL || !mR) {
-          ElementPlus.ElMessage.warning('中间内容改过之后定位不到这一块，先点「用左侧」复位再逐块采纳')
-          return
-        }
-        i = mL - 1
-        j = mR
-      } else {
-        // 左侧没有对应行的纯新增块：插到前一个左侧行的后面
-        let prevOld = 0
-        for (let k = hunk.at - 1; k >= 0; k--) {
-          const r = this.cmpRows[k]
-          if (r.type !== 'fold' && r.oldLn !== '') { prevOld = r.oldLn; break }
-        }
-        const pos = prevOld ? (map.get(prevOld) || 0) + 1 : 1
-        i = pos - 1
-        j = i
-      }
-      const block = side === 'right' ? hunk.rightLines : hunk.leftLines
-      this.cmpContent = mid.slice(0, i).concat(block, mid.slice(j)).join('\n')
-    },
-    // 中间编辑区自己的行号：跟着 textarea 的滚动走
-    syncMidScroll(e) {
-      const g = this.$refs.cmpGutter
-      if (g) g.scrollTop = e.target.scrollTop
-    },
-    // 左右栏行数一一对应，滚动直接对齐；中间是可编辑区，行数会变，不跟着滚
+    // 左右栏行数一一对应，滚动直接对齐
     syncCmpScroll(from) {
       if (this._cmpScrollLock) return
       const l = this.$refs.cmpLeftBox
@@ -1199,28 +1197,215 @@ window.NacosConsole = {
       dst.scrollTop = src.scrollTop
       requestAnimationFrame(() => { this._cmpScrollLock = false })
     },
-    // 中间改过但还没发布就关：问一句，别把改动默默丢掉
-    beforeCloseCompare(done) {
-      if (!this.cmpFromDetail || this.cmpContent === this.cmpBase) { done(); return }
-      ElementPlus.ElMessageBox.confirm('中间的修改还没发布，关闭后不会保存。', '放弃修改？', {
-        confirmButtonText: '放弃', cancelButtonText: '继续编辑', type: 'warning'
-      }).then(() => done()).catch(() => {})
-    },
-    closeCompare() { this.beforeCloseCompare(() => { this.cmpDlg = false }) },
-    // 发布的就是中间编辑好的那份：确认 → 写全部成员，不再走"先载入再点发布"的两步
-    async publishCompare() {
-      if (!this.detail) return
+    // 应用某一侧：确认后把这一份的正文写到全部成员，随后重新回源读一遍做复核
+    async publishCmpSide(ns) {
+      const side = this.cmpSide(ns)
+      if (!side || !side.exists || !this.cmpCtx) return
+      const members = this.activeMerged ? this.activeMerged.namespaces.slice() : [this.cmpLeftNs, this.cmpRightNs]
       try {
-        // 走 ElementPlus 上的实例：本组件不依赖 app.js 顶层的同名全局常量
         await ElementPlus.ElMessageBox.confirm(
-          '将把中间这一份发布到全部 ' + this.mergeMemberCount + ' 个命名空间，覆盖各成员当前的配置。',
-          '发布合并结果',
-          { confirmButtonText: '发布', cancelButtonText: '返回编辑', type: 'warning' }
+          '将把「' + this.nsName(ns) + '」这一份的内容发布到 ' + members.length + ' 个成员，覆盖各自当前的配置。',
+          '应用这一份并发布',
+          { confirmButtonText: '发布更新', cancelButtonText: '取消', type: 'warning' }
         )
       } catch (e) { return }
-      this.content = this.cmpContent
-      this.cmpDlg = false
-      await this.doPublish()
+      this.saving = true
+      const failed = []
+      let done = 0
+      try {
+        for (const m of members) {
+          try {
+            const r = await api.post('/nacos/' + this.conn.id + '/config', {
+              namespace_id: m, data_id: this.cmpCtx.data_id, group: this.cmpCtx.group,
+              content: side.content || '', type: side.type || this.cmpCtx.type || 'text',
+              app_name: this.cmpCtx.app_name || ''
+            }, { timeout: 30000 })
+            if (r.code === 0) done++
+            else failed.push(this.nsName(m) + '：' + r.message)
+          } catch (e) { failed.push(this.nsName(m) + '：请求失败') }
+        }
+
+        // 发布完必须回源复核：以 Nacos 重新读回来的正文为准，而不是相信刚才那次 POST
+        let fresh = null
+        if (this.activeMerged) {
+          try {
+            const v = await api.get('/nacos/' + this.conn.id + '/merged-ns/' + this.activeMerged.id + '/config', {
+              params: { data_id: this.cmpCtx.data_id, group: this.cmpCtx.group },
+              timeout: 60000
+            })
+            if (v.code === 0) fresh = v.data
+          } catch (e) { /* 下面按"复核失败"提示 */ }
+        }
+        let pending = []
+        if (fresh) {
+          this.cmpCtx = fresh
+          const base = (fresh.sides || []).find((s) => s.namespace === ns)
+          const baseContent = base ? (base.content || '') : ''
+          pending = (fresh.sides || []).filter((s) => !s.exists || (s.content || '') !== baseContent)
+        }
+        // 应用完就收起弹窗，复核结果通过提示告知
+        this.cmpDlg = false
+
+        if (failed.length) {
+          ElementPlus.ElMessage.warning('发布失败 ' + failed.length + ' 个：' + failed.slice(0, 3).join('；')
+            + (fresh ? '；复核后仍有 ' + pending.length + ' 个未对齐' : '；复核未完成'))
+        } else if (!fresh) {
+          ElementPlus.ElMessage.warning('已发布 ' + done + ' 个成员，但复核读取失败，请刷新后手动确认')
+        } else if (pending.length) {
+          ElementPlus.ElMessage.warning('已发布 ' + done + ' 个成员，复核仍有 ' + pending.length + ' 个未对齐：'
+            + pending.slice(0, 3).map((s) => this.nsName(s.namespace)).join('、'))
+        } else {
+          ElMessage.success('已发布并复核：' + done + ' 个成员内容一致')
+        }
+
+        await this.loadMerged()
+        await this.loadConfigs()
+        if (this.detail) this.pick(this.detail)
+      } finally { this.saving = false }
+    },
+
+    // ---- 成员对比（不一致清单）：直接复用合并空间已有的 candidates / config 接口，不新增后端 ----
+    openMergeCompare() {
+      if (!this.activeMerged) return
+      if (this.mcMembers.length < 2) { ElMessage.warning('至少要有两个成员命名空间才能对比'); return }
+      this.mcLeftNs = this.mcMembers[0]
+      this.mcRightNs = this.mcMembers[1]
+      this.mcItems = []
+      this.mcSummary = { total: 0, same: 0, diff: 0, left_only: 0, right_only: 0, unknown: 0 }
+      this.mcDlg = true
+      this.loadMergeCompare()
+    },
+    async loadMergeCompare() {
+      if (!this.activeMerged || this.mcLeftNs === this.mcRightNs) return false
+      this.mcLoading = true
+      try {
+        const r = await api.get('/nacos/' + this.conn.id + '/merged-ns/' + this.activeMerged.id + '/candidates', { timeout: 60000 })
+        if (r.code !== 0) { ElMessage.error(r.message); return false }
+        const all = r.data?.list || []
+        // candidates 的 state 是按"全部成员"算的；这里按当前选中的两份重新判一次，
+        // 否则三成员空间里只有第三份不同时，这两份明明一样也会被列出来
+        const rows = all.map((it) => {
+          const l = this.mcExists(it, this.mcLeftNs)
+          const rr = this.mcExists(it, this.mcRightNs)
+          return { ...it, _state: this.mcStateOf(it), pick: l === rr ? '' : (l ? 'left' : 'right') }
+        })
+        const sum = { total: rows.length, same: 0, diff: 0, left_only: 0, right_only: 0, unknown: 0 }
+        rows.forEach((it) => { if (sum[it._state] != null) sum[it._state]++ })
+        this.mcSummary = sum
+        // 只留不一致项；只有一侧存在时默认选它（唯一的可行标准），两侧都在则必须人来选
+        this.mcItems = rows.filter((it) => it._state !== 'same')
+        return true
+      } catch (e) { return false } finally { this.mcLoading = false }
+    },
+    mcSource(it, ns) { return (it.sources || []).find((s) => s.namespace === ns) || null },
+    mcExists(it, ns) {
+      const s = this.mcSource(it, ns)
+      return !!(s && s.exists)
+    },
+    // 只按当前左右这两份判定：empty md5 是"读不到"，不能当一致
+    mcStateOf(it) {
+      const l = this.mcSource(it, this.mcLeftNs)
+      const r = this.mcSource(it, this.mcRightNs)
+      if (!l || !l.exists) return (r && r.exists) ? 'right_only' : 'missing'
+      if (!r || !r.exists) return 'left_only'
+      if (!l.md5 || !r.md5) return 'unknown'
+      return l.md5 === r.md5 ? 'same' : 'diff'
+    },
+    mcMd5(it, ns) {
+      const s = this.mcSource(it, ns)
+      if (!s || !s.exists) return '缺失'
+      return (s.md5 || '-').slice(0, 12)
+    },
+    mcStateText(s) {
+      return s === 'diff' ? '内容不一致'
+        : s === 'left_only' ? '仅左侧有'
+          : s === 'right_only' ? '仅右侧有'
+            : s === 'unknown' ? '无法判定'
+              : s === 'missing' ? '两侧都没有' : '一致'
+    },
+    pickMcAll(side) {
+      const ns = side === 'left' ? this.mcLeftNs : this.mcRightNs
+      this.mcItems.forEach((it) => { if (this.mcExists(it, ns)) it.pick = side })
+    },
+    async openMcDiff(it) {
+      this.mcDiffTitle = '对比 · ' + it.data_id + '（' + it.group + '）'
+      this.mcDiffRows = []
+      this.mcDiffScope = ''
+      this.mcDiffDlg = true
+      try {
+        const r = await api.get('/nacos/' + this.conn.id + '/merged-ns/' + this.activeMerged.id + '/config', {
+          params: { data_id: it.data_id, group: it.group },
+          timeout: 60000
+        })
+        if (r.code !== 0) { ElMessage.error(r.message); return }
+        const sides = r.data?.sides || []
+        const l = sides.find((s) => s.namespace === this.mcLeftNs) || {}
+        const rr = sides.find((s) => s.namespace === this.mcRightNs) || {}
+        const d = ConfigDiff.compute(l.content || '', rr.content || '')
+        this.mcDiffRows = d.rows
+        this.mcDiffScope = '+' + d.stats.added + ' -' + d.stats.removed + ' ~' + d.stats.modified
+      } catch (e) { /* 拦截器已提示 */ }
+    },
+    // 发布的是"标准那一份的正文"：逐条重新读一次源侧，避免拿界面上过期的内容覆盖
+    async publishMc() {
+      const picked = this.mcPicked
+      if (!picked.length) return
+      const leftNs = this.mcLeftNs
+      const rightNs = this.mcRightNs
+      const toRight = picked.filter((it) => it.pick === 'left').length
+      const toLeft = picked.length - toRight
+      const parts = []
+      if (toRight) parts.push('以「' + this.nsName(leftNs) + '」为准写入「' + this.nsName(rightNs) + '」' + toRight + ' 条')
+      if (toLeft) parts.push('以「' + this.nsName(rightNs) + '」为准写入「' + this.nsName(leftNs) + '」' + toLeft + ' 条')
+      try {
+        await ElementPlus.ElMessageBox.confirm(
+          '将' + parts.join('；') + '。目标侧同名配置会被覆盖，请确认标准选对了。',
+          '确认发布', { type: 'warning', confirmButtonText: '确认发布', cancelButtonText: '返回检查' }
+        )
+      } catch (e) { return }
+
+      this.mcPublishing = true
+      const mid = this.activeMerged.id
+      const failed = []
+      let done = 0
+      try {
+        for (const it of picked) {
+          const srcNS = it.pick === 'left' ? leftNs : rightNs
+          const dstNS = it.pick === 'left' ? rightNs : leftNs
+          let side = null
+          try {
+            const d = await api.get('/nacos/' + this.conn.id + '/merged-ns/' + mid + '/config', {
+              params: { data_id: it.data_id, group: it.group },
+              timeout: 60000
+            })
+            if (d.code === 0) side = (d.data?.sides || []).find((s) => s.namespace === srcNS) || null
+          } catch (e) { /* 下面统一记失败 */ }
+          if (!side || !side.exists) { failed.push(it.data_id + '（标准侧读取失败）'); continue }
+          try {
+            const p = await api.post('/nacos/' + this.conn.id + '/config', {
+              namespace_id: dstNS, data_id: it.data_id, group: it.group,
+              content: side.content || '', type: side.type || it.type || 'text', app_name: it.app_name || ''
+            }, { timeout: 30000 })
+            if (p.code === 0) done++
+            else failed.push(it.data_id + '（' + p.message + '）')
+          } catch (e) { failed.push(it.data_id + '（请求失败）') }
+        }
+        // 发布后重新拉一遍清单，用 Nacos 回源的 md5 复核是否真的改过来了
+        const reloaded = await this.loadMergeCompare()
+        await this.loadConfigs()
+        if (this.detail) this.pick(this.detail)
+        const remain = reloaded ? this.mcItems.length : -1
+        if (failed.length) {
+          ElementPlus.ElMessage.warning('已发布 ' + done + ' 条，失败 ' + failed.length + ' 条：' + failed.slice(0, 3).join('；')
+            + (remain >= 0 ? '；复核后仍有 ' + remain + ' 条不一致' : '；复核未完成'))
+        } else if (remain < 0) {
+          ElementPlus.ElMessage.warning('已发布 ' + done + ' 条，但复核读取失败，请点「重新对比」确认')
+        } else if (remain > 0) {
+          ElementPlus.ElMessage.warning('已发布 ' + done + ' 条，复核后仍有 ' + remain + ' 条不一致')
+        } else {
+          ElMessage.success('已发布并复核：' + done + ' 条，当前两份已全部一致')
+        }
+      } finally { this.mcPublishing = false }
     },
 
     // ---- 发布 / 删除 / 新建 ----
@@ -1246,7 +1431,7 @@ window.NacosConsole = {
           data_id: this.detail.data_id, group: this.detail.group,
           // 原配置没写 type 时按识别出的格式补上，发布后 Nacos 侧也能正确标注
           content: this.content, type: this.detail.type || this.fmtKind, app_name: this.detail.app_name || ''
-        }))
+        }), { timeout: 60000 })
         if (r.code === 0) {
           ElMessage.success(this.isMerged ? ('已发布到 ' + this.mergeMemberCount + ' 个命名空间') : '已发布')
           this.diffDlg = false
@@ -1330,7 +1515,8 @@ window.NacosConsole = {
       this.importing = true
       try {
         const r = await api.get('/nacos/' + this.conn.id + '/merged-ns/' + this.activeMerged.id + '/candidates', {
-          params: { data_id: this.importKw, group: '' }
+          params: { data_id: this.importKw, group: '' },
+          timeout: 60000
         })
         if (r.code === 0) this.candidates = r.data?.list || []
       } catch (e) { /* 拦截器已提示 */ } finally { this.importing = false }

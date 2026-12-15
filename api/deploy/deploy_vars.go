@@ -12,6 +12,10 @@ import (
 	"infra-ops/model"
 )
 
+// cfgParamPrefix 自定义配置在任务参数里的保留键前缀：__cfg.<config_key>。
+// 落库时与普通变量同存于 params_json，重新运行回填时需要按这个前缀还原成「配置」而不是「变量」。
+const cfgParamPrefix = "__cfg."
+
 // mergeParams 合并变量：模板默认值 < 任务级默认 < 主机级覆盖。
 func mergeParams(rawVars json.RawMessage, taskParams, hostParams map[string]string) (map[string]string, error) {
 	vars, err := parseVariables(rawVars)
@@ -84,7 +88,7 @@ func applyConfigOverrides(script string, tpl *model.DeployTemplate, merged map[s
 		if c.Key == "" {
 			continue
 		}
-		content, ok := merged["__cfg."+c.Key]
+		content, ok := merged[cfgParamPrefix+c.Key]
 		if !ok || strings.TrimSpace(content) == "" {
 			continue // 未提供 → 保持脚本默认
 		}
@@ -115,7 +119,7 @@ func applyConfigOverrides(script string, tpl *model.DeployTemplate, merged map[s
 // renderConfigFile 渲染 config.file 中的 {{var}} 占位（跳过 __cfg.* 保留键）。
 func renderConfigFile(f string, merged map[string]string) string {
 	for k, v := range merged {
-		if strings.HasPrefix(k, "__cfg.") {
+		if strings.HasPrefix(k, cfgParamPrefix) {
 			continue
 		}
 		f = strings.ReplaceAll(f, "{{"+k+"}}", v)

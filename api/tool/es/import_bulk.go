@@ -66,7 +66,8 @@ func newBulkWriter(c *escClient, index, idField string, batchSize int) *bulkWrit
 // Add 追加一条文档。label 是来源标记（如 "app.log:12"），只用于失败时定位。
 func (w *bulkWriter) Add(ctx context.Context, doc map[string]any, label string) error {
 	if len(doc) == 0 {
-		return nil
+		// 类型转换把字段全丢了：这条没有任何可写内容，按跳过计数，不能静默吞掉
+		return &skipError{"记录没有任何可写字段（类型转换后为空）"}
 	}
 	meta := map[string]any{"_index": w.index}
 	if w.idField != "" {
@@ -103,6 +104,7 @@ func (w *bulkWriter) Flush(ctx context.Context) error {
 	if w.pending == 0 {
 		return nil
 	}
+	sent := w.pending
 	payload := w.buf.Bytes()
 	status, respBody, err := w.client.doRaw(ctx, http.MethodPost, "/_bulk", "application/x-ndjson", payload)
 	if err != nil {
@@ -114,6 +116,9 @@ func (w *bulkWriter) Flush(ctx context.Context) error {
 	var resp bulkResponse
 	if err := json.Unmarshal(respBody, &resp); err != nil {
 		return fmt.Errorf("批量写入的响应无法解析: %w", err)
+	}
+	if len(resp.Items) == 0 && sent > 0 {
+		return fmt.Errorf("批量写入的响应里没有结果条目（已发 %d 条），请确认 ES 前面是否有代理改写响应", sent)
 	}
 
 	n := 0
@@ -133,6 +138,15 @@ func (w *bulkWriter) Flush(ctx context.Context) error {
 			}
 			n++
 		}
+	}
+	// 首批全部被拒：继续读下去只会空转（读取进度一直涨、写入始终 0），
+	// 立刻把原因带出来，而不是让用户等几百万行读完。
+	if w.Batches == 0 && sent > 0 && w.Failed == int64(sent) && w.Succeeded == 0 {
+		reason := "未知原因"
+		if len(w.errs) > 0 {
+			reason = w.errs[0]
+		}
+		return fmt.Errorf("首批 %d 条全部被 ES 拒绝，已中止导入：%s", sent, reason)
 	}
 	w.buf.Reset()
 	w.labels = w.labels[:0]

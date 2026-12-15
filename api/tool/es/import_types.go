@@ -144,19 +144,32 @@ func (a *typeAcc) result() string {
 
 // dateMappingFormat date 字段建映射时携带的宽松 format。
 // ES 默认只认 ISO8601（strict_date_optional_time），而日志时间戳五花八门：空格分隔、
-// 逗号小数（logback）、斜杠、nginx 的 02/Oct/2026:00:00:27 +0800 —— 不带这串 format 的话，
-// 这些值写入时会整条文档被拒。
-const dateMappingFormat = "strict_date_optional_time||epoch_millis||yyyy-MM-dd HH:mm:ss||yyyy-MM-dd HH:mm:ss,SSS||yyyy/MM/dd HH:mm:ss||dd/MMM/yyyy:HH:mm:ss Z"
+// 点 / 逗号小数（logback 用逗号，Spring 常用点）、斜杠、nginx 的 02/Oct/2026:00:00:27 +0800
+// —— 不带这串 format 的话，这些值写入时会整条文档被拒。
+const dateMappingFormat = "strict_date_optional_time||epoch_millis||" +
+	"yyyy-MM-dd HH:mm:ss||yyyy-MM-dd HH:mm:ss.SSS||yyyy-MM-dd HH:mm:ss,SSS||" +
+	"yyyy-MM-dd HH:mm:ss.SSSSSS||yyyy-MM-dd HH:mm:ss,SSSSSS||" +
+	"yyyy-MM-dd HH:mm:ss.SSSZ||yyyy-MM-dd HH:mm:ss.SSSXXX||" +
+	"yyyy/MM/dd HH:mm:ss||yyyy/MM/dd HH:mm:ss.SSS||" +
+	"dd/MMM/yyyy:HH:mm:ss Z"
 
 // dateLayouts 自动判 date 的时间戳布局，与 dateMappingFormat 覆盖同一批形式。
 // 注意都是「能明确断定为时间」的形状：月名、冒号、偏移量等特征齐备，
 // 不会把 10/14/2026 这类纯数字斜杠串误判成日期。
+//
+// .999 布局同时接受「无小数 / 3 位毫秒 / 6 位微秒」：日志里的 00:00:28.818 与
+// 00:00:28 是同一个字段很常见的两种形态，缺了小数点这组会判成 keyword，
+// 进而把 mapping 建错（或者像 2026-06-19 00:00:28.818 那样整条被 date 映射拒绝）。
 var dateLayouts = []string{
 	time.RFC3339Nano,
 	time.RFC3339,
 	"2006-01-02T15:04:05",
 	"2006-01-02 15:04:05",
+	"2006-01-02 15:04:05.999",
+	"2006-01-02 15:04:05.999Z07:00",
+	"2006-01-02 15:04:05.999Z0700",
 	"2006/01/02 15:04:05",
+	"2006/01/02 15:04:05.999",
 	"2006-01-02",
 	"02/Jan/2006:15:04:05 -0700", // nginx $time_local
 }
@@ -167,15 +180,23 @@ func looksLikeDate(s string) bool {
 	if len(s) < 8 || len(s) > 40 {
 		return false
 	}
+	_, ok := parseDateValue(s)
+	return ok
+}
+
+// parseDateValue 按 dateLayouts 解析时间值；逗号小数先归一化成点。
+// 推断（looksLikeDate）与写入转换（toEpochMillis）共用同一套布局，避免
+// 「预览判成 date、写入却解析不了」的两套口径。
+func parseDateValue(s string) (time.Time, bool) {
 	if i := strings.IndexByte(s, ','); i > 0 {
 		s = s[:i] + "." + s[i+1:]
 	}
 	for _, layout := range dateLayouts {
-		if _, err := time.Parse(layout, s); err == nil {
-			return true
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
 		}
 	}
-	return false
+	return time.Time{}, false
 }
 
 // epochMillis 毫秒时间戳判定：整数且落在 [1e12, 1e14) —— 约 2001 年至 5138 年，
@@ -308,10 +329,63 @@ func coerceValue(v any, want string) (any, bool) {
 	case typeKeyword, typeText:
 		return toStr(v), true
 	case typeDate:
-		s := strings.TrimSpace(toStr(v))
-		return s, s != ""
+		// 统一转成毫秒时间戳：不再依赖 ES 侧的 format 列表能覆盖多少种写法，
+		// 只要本地能解析就写成数字，date 映射（epoch_millis）稳定可写。
+		return toEpochMillis(v)
 	}
 	return v, true // 未知类型：不动
+}
+
+// toEpochMillis 把时间值转成毫秒时间戳。
+//
+// 10 位数字按「秒」、13 位按「毫秒」——日志里 epoch 秒和 epoch 毫秒都常见；
+// 字符串按 dateLayouts 解析（逗号小数先归一化成点）。解析不了的返回 false，
+// 由 coerceDoc 丢掉并计入 dropped_fields，避免一个脏值让整条文档被 ES 拒绝。
+func toEpochMillis(v any) (any, bool) {
+	switch t := v.(type) {
+	case json.Number:
+		return numberToEpochMillis(t.String())
+	case float64:
+		if t == math.Trunc(t) {
+			return numberToEpochMillis(strconv.FormatInt(int64(t), 10))
+		}
+	case float32:
+		if f := float64(t); f == math.Trunc(f) {
+			return numberToEpochMillis(strconv.FormatInt(int64(f), 10))
+		}
+	case int64:
+		return numberToEpochMillis(strconv.FormatInt(t, 10))
+	case int:
+		return numberToEpochMillis(strconv.FormatInt(int64(t), 10))
+	case string:
+		s := strings.TrimSpace(t)
+		if s == "" {
+			return nil, false
+		}
+		if numericString(s) {
+			return numberToEpochMillis(s)
+		}
+		if tm, ok := parseDateValue(s); ok {
+			return tm.UnixMilli(), true
+		}
+	}
+	return nil, false
+}
+
+// numberToEpochMillis 只接受「看起来就是时间戳」的数值：10 位秒或 13 位毫秒。
+// 其它长度（如 2026、8 位日期串）不当时间戳猜，交给上层丢弃并回报。
+func numberToEpochMillis(s string) (any, bool) {
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n <= 0 {
+		return nil, false
+	}
+	switch {
+	case n >= 1e12 && n < 1e14: // 毫秒
+		return n, true
+	case n >= 1e9 && n < 1e10: // 秒
+		return n * 1000, true
+	}
+	return nil, false
 }
 
 func toInt64(v any) (any, bool) {

@@ -49,8 +49,59 @@ type TplVar struct {
 	Default  string `json:"default"`
 	Required bool   `json:"required"`
 	// Type 变量输入形态："mysql"=平台 MySQL 连接选择器（值 = 连接 ID，空 = 手动填写）；
-	// "bool"=开关；空 = 文本。渲染器不消费，仅前后端据此换控件。
+	// "bool"=开关；"select"=下拉；"hidden"=平台内部变量（不进表单）；空 = 文本。
+	// 渲染器不消费，仅前后端据此换控件。
 	Type string `json:"type,omitempty"`
+	// Options 下拉选项：允许 ["db","file"] 或 [{value,label}] 两种写法。
+	// 原样保留（RawMessage），避免模板增删改经 parseVariables 往返后丢选项。
+	Options json.RawMessage `json:"options,omitempty"`
+	// ShowIf 显示条件：仅当控制字段取到指定值时该变量才展示、才参与必填校验。
+	// 为空表示始终显示（存量模板全部属于这一类，行为不变）。
+	ShowIf *TplVarShowIf `json:"show_if,omitempty"`
+}
+
+// TplVarShowIf 变量显示条件。判据与渲染取值口径一致：参数优先，缺失回落到控制字段的默认值。
+type TplVarShowIf struct {
+	Field string   `json:"field"`          // 控制字段的变量名
+	In    []string `json:"in,omitempty"`   // 取值命中其一则显示
+	Eq    string   `json:"eq,omitempty"`   // 取值等于该值则显示
+	Ne    string   `json:"ne,omitempty"`   // 取值不等于该值则显示
+}
+
+// varApplicable 变量在当前参数下是否适用（是否通过 show_if）。
+// 无 show_if 一律适用，等价于改动前的行为。
+func varApplicable(v TplVar, vars []TplVar, params map[string]string) bool {
+	c := v.ShowIf
+	if c == nil || c.Field == "" {
+		return true
+	}
+	cur := ""
+	for _, ctrl := range vars {
+		if ctrl.Name != c.Field {
+			continue
+		}
+		cur = ctrl.Default
+		if p, ok := params[ctrl.Name]; ok && strings.TrimSpace(p) != "" {
+			cur = p
+		}
+		break
+	}
+	cur = strings.TrimSpace(cur)
+	if len(c.In) > 0 {
+		for _, want := range c.In {
+			if cur == want {
+				return true
+			}
+		}
+		return false
+	}
+	if c.Eq != "" {
+		return cur == c.Eq
+	}
+	if c.Ne != "" {
+		return cur != c.Ne
+	}
+	return true
 }
 
 // List GET /api/deploy/templates
@@ -227,18 +278,29 @@ func validatePlaceholders(script string, vars []TplVar) error {
 }
 
 // RenderScript 用参数渲染脚本；缺失必填项报错。
+// 被 show_if 隐藏的变量不参与必填校验：例如选 eureka 时 nacos_addr 不适用，不应阻塞渲染。
 func RenderScript(script string, rawVars json.RawMessage, params map[string]string) (string, error) {
 	vars, err := parseVariables(rawVars)
 	if err != nil {
 		return "", err
 	}
+	// 换行统一收敛为 LF：脚本可能来自 Windows 编辑/粘贴（CRLF），而 \r 会让 bash 把
+	// "set -e\r" 解析成带参数的 set，并在 case/esac 处报 unexpected token '\r'。
+	// 幂等，不改变脚本语义。
+	script = strings.ReplaceAll(script, "\r\n", "\n")
+	script = strings.ReplaceAll(script, "\r", "")
 	out := script
 	for _, v := range vars {
 		val := v.Default
 		if p, ok := params[v.Name]; ok && strings.TrimSpace(p) != "" {
 			val = p
 		}
-		if v.Required && strings.TrimSpace(val) == "" {
+		// 密码类变量最终会落进 shell 脚本（heredoc / 引号）。换行会把脚本拆断，
+		// 后续文本会被当成独立命令执行 —— 单行输入框挡不住直接调 API，这里统一剔除。
+		if v.Type == "password" {
+			val = strings.NewReplacer("\r", "", "\n", "").Replace(val)
+		}
+		if v.Required && strings.TrimSpace(val) == "" && varApplicable(v, vars, params) {
 			return "", fmt.Errorf("缺少必填参数: %s(%s)", v.Label, v.Name)
 		}
 		out = strings.ReplaceAll(out, "{{"+v.Name+"}}", val)

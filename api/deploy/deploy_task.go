@@ -32,7 +32,7 @@ type deployHandler struct {
 	tplRepo   *repo.DeployRepo
 	hostRepo  *repo.HostRepo
 	credRepo  *repo.CredentialRepo
-	mysqlRepo *repo.MySQLRepo     // 渲染前展开「选择的平台 MySQL 连接」用（地址 / 管理员凭据）
+	mysqlRepo *repo.MySQLRepo       // 渲染前展开「选择的平台 MySQL 连接」用（地址 / 管理员凭据）
 	settings  *setting.SettingsRepo // 平台设置：MySQL 客户端镜像等
 	cryptoS   *icrypto.Service
 	sshC      *sshx.Client
@@ -135,7 +135,7 @@ func (h *deployHandler) createAndRun(tpl *model.DeployTemplate, hostIDs []int64,
 			return 0, fmt.Errorf("主机 %s 自定义配置校验失败: %w", hh.Name, err)
 		}
 		for k, v := range cfgMerged {
-			merged["__cfg."+k] = v
+			merged[cfgParamPrefix+k] = v
 		}
 		// 平台 MySQL 连接先展开再校验：否则「只选了连接、没填地址」会被误判成缺参
 		checkParams, perr := shared.ApplyMySQLConn(merged, h.mysqlRepo, h.cryptoS)

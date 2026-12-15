@@ -58,9 +58,10 @@ window.NacosPage = {
           <el-table-column label="更新时间" width="158">
             <template #default="{row}"><span class="mono" style="font-size:12.5px;color:#6B7280">{{row.updated_at||'-'}}</span></template>
           </el-table-column>
-          <el-table-column label="" width="200" fixed="right">
+          <el-table-column label="" width="264" fixed="right">
             <template #default="{row}">
               <div class="ops-cell">
+                <el-button size="small" text @click="openDetail(row)">详情</el-button>
                 <el-button size="small" text @click="openForm(row)">编辑</el-button>
                 <el-button size="small" text :loading="row._testing" @click="testConn(row)">测试</el-button>
                 <el-button size="small" text type="primary" @click="enter(row)">打开</el-button>
@@ -84,7 +85,8 @@ window.NacosPage = {
         <div class="mysql-two-col">
           <el-form-item label="用户名"><el-input v-model="form.username" placeholder="未开鉴权可留空" /></el-form-item>
           <el-form-item label="密码">
-            <el-input v-model="form.password" type="password" show-password :placeholder="form.has_password?'留空则不修改':''" />
+            <el-input v-model="form.password" type="password" show-password
+              :placeholder="form.has_password ? '已回填当前密码，可直接修改；清空则保持原值' : '未设置密码（留空即匿名访问）'" />
           </el-form-item>
         </div>
         <el-form-item label="默认命名空间">
@@ -95,6 +97,50 @@ window.NacosPage = {
       </el-form>
       <template #footer><el-button @click="dialog=false">取消</el-button><el-button type="primary" :loading="saving" @click="save">保存</el-button></template>
     </el-dialog>
+
+    <!-- 连接详情：把「换个客户端登录」需要的账号/密码直接摊开，省得再去翻配置 -->
+    <el-dialog v-model="detailOpen" title="连接详情" width="620px" append-to-body class="nacos-detail-dialog" @closed="clearDetail">
+      <div class="nacos-detail">
+        <div class="nacos-detail-row">
+          <span class="k">名称</span><span class="v">{{ detail.name || '-' }}</span>
+        </div>
+        <div class="nacos-detail-row">
+          <span class="k">接入地址</span>
+          <span class="v mono">{{ detail.address || '-' }}</span>
+          <el-button v-if="detail.address" size="small" text @click="copyDetail(detail.address, '接入地址')">复制</el-button>
+        </div>
+        <div class="nacos-detail-row">
+          <span class="k">控制台地址</span>
+          <span class="v mono">{{ consoleURL }}</span>
+          <el-button size="small" text @click="copyDetail(consoleURL, '控制台地址')">复制</el-button>
+        </div>
+        <div class="nacos-detail-row">
+          <span class="k">用户名</span>
+          <span class="v mono">{{ detail.username || '（未配置，匿名访问）' }}</span>
+          <el-button v-if="detail.username" size="small" text @click="copyDetail(detail.username, '用户名')">复制</el-button>
+        </div>
+        <div class="nacos-detail-row">
+          <span class="k">密码</span>
+          <span class="v mono">{{ detail.password || '（未配置密码）' }}</span>
+          <el-button v-if="detail.password" size="small" text @click="copyDetail(detail.password, '密码')">复制</el-button>
+        </div>
+        <div class="nacos-detail-row">
+          <span class="k">默认命名空间</span><span class="v mono">{{ detail.namespace || 'public' }}</span>
+        </div>
+        <div class="nacos-detail-row">
+          <span class="k">备注</span><span class="v">{{ detail.remark || '-' }}</span>
+        </div>
+        <div class="nacos-detail-row">
+          <span class="k">创建 / 更新</span>
+          <span class="v mono">{{ detail.created_at || '-' }} / {{ detail.updated_at || '-' }}</span>
+        </div>
+      </div>
+      <template #footer>
+        <span class="nacos-detail-hint">明文仅在本机显示，本次查看已记入审计</span>
+        <el-button @click="detailOpen=false">关闭</el-button>
+        <el-button type="primary" @click="editFromDetail">编辑该连接</el-button>
+      </template>
+    </el-dialog>
   </template>
 
   <!-- 视图二：配置控制台 -->
@@ -103,11 +149,19 @@ window.NacosPage = {
   data() {
     return {
       conns: [], loadingConn: false, pinging: false, pg: 1, total: 0,
-      dialog: false, form: {}, saving: false, current: null
+      dialog: false, form: {}, saving: false, current: null,
+      // 详情弹窗：detail 是后端解出来的明文（只在弹窗生命周期内存在）
+      detailOpen: false, detail: {}
     }
   },
   computed: {
-    onlineCount() { return this.conns.filter(c => c._st === 1).length }
+    onlineCount() { return this.conns.filter(c => c._st === 1).length },
+    // 控制台地址：后端收地址时已归一化，这里只补结尾的 /nacos（用户复制去浏览器直接用）
+    consoleURL() {
+      const a = String(this.detail.address || '').trim().replace(/\/+$/, '')
+      if (!a) return '-'
+      return /\/nacos$/i.test(a) ? a : a + '/nacos'
+    }
   },
   mounted() { this.loadConns() },
   methods: {
@@ -123,7 +177,9 @@ window.NacosPage = {
       this.conns.forEach(row => { row._st = undefined; row._version = '' })
       await Promise.allSettled(this.conns.map(async (row) => {
         try {
-          const r = await api.get('/nacos/' + row.id + '/ping')
+          // 后台自动探活：silent 掉错误通知（连接状态用行内的「不可用」表达）；
+          // 超时给 30s，比后端 15s 的探测超时更宽，让后端先把可读的失败原因带回来
+          const r = await api.get('/nacos/' + row.id + '/ping', { silent: true, timeout: 30000 })
           if (r.code === 0) { row._st = 1; row._version = r.data?.version || '' } else { row._st = 0 }
         } catch (e) { row._st = 0 }
       }))
@@ -131,11 +187,22 @@ window.NacosPage = {
     },
     stText(s) { return s === 1 ? '在线' : s === 0 ? '不可用' : '未验证' },
     stClass(s) { return s === 1 ? 'ok' : s === 0 ? 'fail' : 'idle' },
-    openForm(row) {
+    async openForm(row, knownPassword) {
       this.form = row
         ? { id: row.id, name: row.name, address: row.address, username: row.username || '', password: '', namespace: row.namespace || '', remark: row.remark, has_password: row.has_password }
         : { name: '', address: '', username: '', password: '', namespace: '', remark: '' }
       this.dialog = true
+      if (!row) return
+      // 详情里已经取过明文就直接用，避免再打一次接口、再留一条重复审计
+      if (knownPassword !== undefined) { this.form.password = knownPassword; return }
+      // 明文回填：密码在列表里永远不下发，编辑时单独取一次（会留一条审计）。
+      // 取不到（主密钥换过）就留空，仍然可以改其它字段；留空保存 = 保持原密码。
+      try {
+        const r = await api.get('/nacos/' + row.id + '/detail')
+        if (r.code === 0 && this.form.id === row.id && !this.form.password) {
+          this.form.password = r.data.password || ''
+        }
+      } catch (e) { /* 拦截器已提示具体原因 */ }
     },
     async save() {
       if (!this.form.name) { ElMessage.warning('请填写名称'); return }
@@ -150,6 +217,31 @@ window.NacosPage = {
         this.loadConns()
       } catch (e) { /* 拦截器已提示 */ } finally { this.saving = false }
     },
+    // openDetail 拉明文详情：密码只在后端解密，前端拿到的这份用完即弃（关弹窗清空）
+    async openDetail(row) {
+      try {
+        const r = await api.get('/nacos/' + row.id + '/detail')
+        if (r.code !== 0) return
+        this.detail = r.data || {}
+        this.detailOpen = true
+      } catch (e) { /* 拦截器已提示 */ }
+    },
+    // 关弹窗即抹掉内存里的明文，不在页面上留副本
+    clearDetail() { this.detail = {} },
+    copyDetail(text, label) {
+      const s = String(text || '')
+      if (!s) return
+      if (!window.copyText) { ElMessage.error('复制组件未加载（clipboard.js），请重启应用'); return }
+      window.copyText(s, label + '已复制')
+    },
+    // editFromDetail 详情里直接跳到编辑：省掉「关掉详情 → 回列表找那一行」，顺便把刚取到的明文带过去
+    editFromDetail() {
+      const row = this.conns.find(c => c.id === this.detail.id)
+      const pw = this.detail.password || ''
+      this.detailOpen = false
+      this.detail = {}
+      if (row) this.openForm(row, pw)
+    },
     delConn(row) {
       this.$confirm('确认删除该 Nacos 连接？不影响 Nacos 服务本身。', '提示', { type: 'warning' })
         .then(async () => { try { await api.delete('/nacos/' + row.id); this.loadConns() } catch (e) { /* */ } })
@@ -158,7 +250,8 @@ window.NacosPage = {
     async testConn(row) {
       row._testing = true
       try {
-        const r = await api.get('/nacos/' + row.id + '/ping')
+        // 手动测试要看到失败原因：超时给到 30s，避免后端 15s 的探测结论还没回来前端就先报超时
+        const r = await api.get('/nacos/' + row.id + '/ping', { timeout: 30000 })
         if (r.code === 0) this.$message.success('连接正常' + (r.data?.version ? '（v' + r.data.version + '）' : '') + '，延迟 ' + (r.data?.latency_ms ?? '') + ' ms')
         else ElMessage.error(r.message)
       } catch (e) { /* 拦截器已提示 */ } finally { row._testing = false }

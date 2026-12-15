@@ -217,7 +217,7 @@ var fuseOrder = []struct{ name, title string }{
 	{"HISTORY", "命令历史（各用户 .bash_history/.zsh_history 尾部采样）"},
 	{"CRON", "定时任务清单"},
 	{"CRONSCRIPTS", "定时任务引用的脚本内容（头部采样；run-parts 目录为清单）"},
-	{"AUTOSTART", "自启动与守护进程（running 服务 / 非包管理 enabled unit 原文与 drop-in / 用户级 unit / supervisord）"},
+	{"AUTOSTART", "自启动与守护进程（running 服务 / 非包管理 enabled unit 原文与 drop-in / 用户级 unit / supervisord / 全部 unit drop-in 文件 / SysV chkconfig / 内核模块加载面）"},
 	{"ATJOB", "at 一次性任务（atq 清单 + at -c 正文尾部）"},
 	{"TRUST", "内网信任与登录注入面（hosts/hosts.equiv/.rhosts/environment/ld.so.conf.d/profile.d）"},
 	{"KERNEL", "内核与落盘执行面（uname/tainted/core_pattern/binfmt/挂载选项/lsmod）"},

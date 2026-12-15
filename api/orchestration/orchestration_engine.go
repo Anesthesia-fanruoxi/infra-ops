@@ -156,10 +156,11 @@ func (h *orchHandler) executeRun(orchID, runID int64) {
 				HostID: cell.HostID, HostName: cell.HostName, HostIP: cell.HostIP}}
 			rendered = shared.ApplyHostVars(rendered, cell.Seq, hr)
 
-			// 前置依赖检查：不满足则阻断该主机本步，不执行脚本（重试无意义，直接退出重试循环）
-			if hint := deploy.CheckRequires(h.hostRepo, h.credRepo, h.cryptoS, h.sshC, cell.HostID, deploy.TemplateRequires(tpl)); hint != "" {
-				lastErr = "前置依赖不满足：" + hint
-				appendLog(cell.HostID, cell.Seq, cell.HostIP, "依赖检查未通过："+hint)
+			// 前置依赖检查：不满足则阻断该主机本步，不执行脚本（重试无意义，直接退出重试循环）。
+			// 提示已由 CheckRequires 区分「依赖不满足」与「连不上主机」，原样落日志。
+			if msg := deploy.CheckRequires(h.hostRepo, h.credRepo, h.cryptoS, h.sshC, cell.HostID, deploy.TemplateRequires(tpl)); msg != "" {
+				lastErr = msg
+				appendLog(cell.HostID, cell.Seq, cell.HostIP, msg)
 				break
 			}
 
@@ -243,10 +244,21 @@ func (h *orchHandler) executeRun(orchID, runID int64) {
 	// 步骤严格串行
 	for i := range stepsDef {
 		def := &stepsDef[i]
+		// 只执行未成功的单元：success 原样保留，重跑失败步骤时「已成功的自动跳过」就落在这里。
+		// 整步都已成功时不推 started/finished，省得抽屉里闪一下又结束。
+		runnable := 0
+		for _, cell := range allRows {
+			if cell.Seq == def.Seq && runnableCell(cell, dead) {
+				runnable++
+			}
+		}
+		if runnable == 0 {
+			continue
+		}
 		publishStep(orchStepEvent{RunID: runID, Seq: def.Seq, Name: def.TemplateName, State: "started"})
 		var wg sync.WaitGroup
 		for _, cell := range allRows {
-			if cell.Seq != def.Seq || cell.Status == "skipped" || dead[cell.HostID] {
+			if cell.Seq != def.Seq || !runnableCell(cell, dead) {
 				continue
 			}
 			wg.Add(1)
@@ -258,6 +270,10 @@ func (h *orchHandler) executeRun(orchID, runID int64) {
 			}(cell, def)
 		}
 		wg.Wait() // 本步骤全部主机终态后才进入下一步骤
+		// 聚合必须读落库后的最新状态：allRows 是开跑前快照，拿它聚合会永远得到 pending
+		if fresh, ferr := h.repo.RunSteps(runID); ferr == nil {
+			allRows = fresh
+		}
 		publishStep(orchStepEvent{RunID: runID, Seq: def.Seq, State: "finished",
 			Aggregate: aggregateSeqStatus(allRows, def.Seq)})
 	}
@@ -267,6 +283,20 @@ func (h *orchHandler) executeRun(orchID, runID int64) {
 		h.bus.Publish(eventbus.TopicOrchestrationProgress, orchProgress{RunID: runID, Status: "finished", RunStatus: finalStatus})
 		h.bus.Publish(eventbus.TopicOrchestrationSteps, orchStepEvent{RunID: runID, State: "run_done", RunStatus: finalStatus})
 	}
+}
+
+// runnableCell 该明细单元本轮是否需要执行。
+// success 与 skipped 不再执行：前者是上一次已成功的单元（重跑时自动跳过），
+// 后者是被连带跳过的；因前序失败被判死的主机也不参与后续步骤。
+func runnableCell(cell repo.RunStepRef, dead map[int64]bool) bool {
+	if dead[cell.HostID] {
+		return false
+	}
+	switch cell.Status {
+	case "success", "skipped":
+		return false
+	}
+	return true
 }
 
 // aggregateSeqStatus 纯函数：由内存中的明细行聚合步骤状态。

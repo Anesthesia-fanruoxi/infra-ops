@@ -266,8 +266,47 @@ func (h *Handler) ReportDetail(c *gin.Context) {
 	resp.OK(c, m)
 }
 
-// ---------------- 后台采集编排 ----------------
+// Autostart GET /api/hostsec/autostart?host_id= —— 该主机最近一次采集的「系统自启项」清单。
+//
+// 不单独入库：清单是从 hostsec_snapshots 的原始文本现算的（解析很轻），
+// 这样历史报告与最新快照看到的永远是同一份事实，也不会多一张要跟着采集脚本演进的表。
+// 代价是「历史报告」的页签展示的是该主机**最近一次**采集的自启项——接口里带 updated_at，
+// 前端如实标注时间，不冒充那份历史报告的时点。
+func (h *Handler) Autostart(c *gin.Context) {
+	hostID, ok := parseID(c.Query("host_id"))
+	if !ok {
+		resp.Fail(c, resp.CodeBadRequest, "缺少 host_id")
+		return
+	}
+	snap, err := h.d.Reports.GetSnapshot(hostID)
+	if err != nil {
+		resp.Fail(c, resp.CodeInternal, "读取采集快照失败: "+err.Error())
+		return
+	}
+	if snap == nil || strings.TrimSpace(snap.Raw) == "" {
+		resp.OK(c, gin.H{"host_id": hostID, "updated_at": "", "items": []AutostartItem{}})
+		return
+	}
+	items := ParseAutostart(ParseSections(snap.Raw))
+	// 按来源与风险各给一份计数：前端在页签上直接显示「有没有危险项」，不用遍历。
+	bySource := map[string]int{}
+	danger, warn := 0, 0
+	for _, it := range items {
+		bySource[it.Source]++
+		switch it.Risk {
+		case "danger":
+			danger++
+		case "warn":
+			warn++
+		}
+	}
+	resp.OK(c, gin.H{
+		"host_id": hostID, "updated_at": snap.UpdatedAt,
+		"items": items, "counts": bySource, "danger": danger, "warn": warn,
+	})
+}
 
+// ---------------- 后台采集编排 ----------------
 func (h *Handler) evictLocked() {
 	for k, t := range h.tasks {
 		if time.Since(t.Started) > taskKeepAlive {

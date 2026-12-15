@@ -44,7 +44,8 @@ import "strings"
 //	RECENT   近 7 天变更的系统文件（/usr/bin /usr/sbin /etc，带时间戳；空集合显式 none）
 //	UNITS    已启用服务清单 / 计时器
 //	AUTOSTART 自启动与守护进程（running 服务 / 非包管理 enabled unit 原文与 drop-in /
-//	         用户级 unit 清单 / supervisord 配置）
+//	         用户级 unit 清单 / supervisord 配置 / 全部 unit drop-in 文件 / SysV chkconfig /
+//	         内核模块加载面）—— 前端「自启项」页签的解析素材
 //	RC       rc.local 与 ld.so.preload（持久化后门常用落点）
 //	SSH      SSH 生效配置（sshd -T 精选）+ sshd_config.d drop-in 原文（Rocky 9/10 用 drop-in）
 //	NET      监听端口（ss -tunlp：含启动进程与属主，供「端口是谁启动的」关联）
@@ -253,6 +254,20 @@ echo '--- supervisor ---'
 for f in /etc/supervisord.conf /etc/supervisord.d/*.conf /etc/supervisord.d/*.ini; do
   if [ -r "$f" ] && [ -f "$f" ]; then echo "--- $f"; grep -v -e '^#' -e '^$' "$f" 2>/dev/null | head -n 25; fi
 done
+# 下面三类是「重启后照样起来」的补充面，规则层不逐条判，统一进自启清单（前端「自启项」页签）：
+#   drop-in  给**包管理 unit** 追加配置（attacker 最爱：不动 unit 文件，rpm -Va 查不出新增文件）；
+#   sysv     EL7 遗留的 init.d/chkconfig 启动项；
+#   modules  /etc/modules-load.d 与 modprobe install 指令（开机加载内核模块，rootkit 常见落点）。
+echo '--- all drop-ins ---'
+find /etc/systemd/system -maxdepth 3 -path '*.d/*.conf' 2>/dev/null | head -n 30
+echo '--- sysv init.d ---'
+ls /etc/rc.d/init.d 2>/dev/null | head -n 30
+command -v chkconfig >/dev/null 2>&1 && chkconfig --list 2>/dev/null | grep -E ':on' | head -n 20
+echo '--- modules-load / modprobe ---'
+for f in /etc/modules-load.d/*.conf; do
+  [ -f "$f" ] && { echo "--- $f"; grep -v -e '^#' -e '^$' "$f" 2>/dev/null | head -n 10; }
+done
+grep -h -E '^[[:space:]]*install' /etc/modprobe.d/*.conf 2>/dev/null | head -n 10
 echo '===RC==='
 if [ -r /etc/rc.local ]; then echo 'file: /etc/rc.local'; grep -v -e '^#' -e '^$' /etc/rc.local 2>/dev/null | head -n 20; fi
 if [ -r /etc/ld.so.preload ]; then echo 'file: /etc/ld.so.preload'; head -n 10 /etc/ld.so.preload; fi

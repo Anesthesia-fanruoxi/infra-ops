@@ -257,7 +257,19 @@ func (h *Handler) runImport(ctx context.Context, client *escClient, req *importR
 		}
 		// 按用户确认过的类型转换：转不掉的字段被丢掉（否则 ES 会拒掉整条文档）
 		dropped = appendUnique(dropped, coerceDoc(doc, req.Types)...)
+		// 没有时间字段时补 @timestamp（导入时间），数据视图才能按时间轴分析
+		if req.AutoTimestamp {
+			ensureAutoTimestamp(doc)
+		}
 		if err := writer.Add(ctx, doc, importLabel(rec)); err != nil {
+			// 类型转换后字段全空的记录，按「跳过」处理，不中断整份导入
+			var se *skipError
+			if errors.As(err, &se) {
+				skipped++
+				skipReasons = appendReason(skipReasons, se.Error())
+				skipSamples = appendSkipSample(skipSamples, rec)
+				continue
+			}
 			snapshot()
 			return res, err
 		}
@@ -342,4 +354,16 @@ func nonNil(in []string) []string {
 		return []string{}
 	}
 	return in
+}
+
+// ensureAutoTimestamp 没有时间字段时补 @timestamp（导入时间）。
+//
+// ES 的数据视图默认按 @timestamp 选时间轴；日志里没有可识别时间时，
+// 至少让这批数据有一个可排序、可聚合的时间维度。文档里已有 @timestamp
+// （JSON 来源或字段映射）时不覆盖。
+func ensureAutoTimestamp(doc map[string]any) {
+	if _, ok := doc["@timestamp"]; ok {
+		return
+	}
+	doc["@timestamp"] = time.Now().UTC().Format(time.RFC3339Nano)
 }

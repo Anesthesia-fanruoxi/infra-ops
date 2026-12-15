@@ -58,6 +58,11 @@ var migrations = []migration{
 	{48, migrateV48},
 	{49, migrateV49},
 	{50, migrateV50},
+	{51, migrateV51},
+	{52, func(db *sql.DB) error {
+		_, err := db.Exec("CREATE TABLE IF NOT EXISTS k8s_clusters(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,config BLOB NOT NULL)")
+		return err
+	}},
 }
 
 // migrateV33 工具-MySQL：使用记录（两张互不相关的表）。
@@ -1471,4 +1476,65 @@ func migrateV49(db *sql.DB) error {
 // 前端据此在向导里切换第二步的语义（选主机 vs 选控制面节点）。
 func migrateV50(db *sql.DB) error {
 	return addColumnIfMissing(db, "deploy_templates", "target", "TEXT NOT NULL DEFAULT 'host'")
+}
+
+// migrateV51 主机唯一身份只保留 ip+port：去掉建表时遗留的 name UNIQUE。
+//
+// migrateV10 已把业务唯一键切到 idx_hosts_ip_port，并把 name 定为「初始=IP、巡检后跟 hostname」
+// 的显示字段；但 SQLite 表内 UNIQUE 约束不能靠建索引清掉，存量库仍带着
+// sqlite_autoindex_hosts_1(name)。结果是：新增主机默认名=IP 时，若该字符串恰好等于
+// 另一台已同步过的 hostname，会误报「主机已存在」。重建表去掉 name 唯一约束，
+// 保留 ip+port 唯一索引。
+func migrateV51(db *sql.DB) error {
+	if _, err := db.Exec(`PRAGMA foreign_keys=OFF`); err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		_, _ = db.Exec(`PRAGMA foreign_keys=ON`)
+		return err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = tx.Rollback()
+		}
+		_, _ = db.Exec(`PRAGMA foreign_keys=ON`)
+	}()
+
+	stmts := []string{
+		`CREATE TABLE hosts_new (
+			id            INTEGER PRIMARY KEY AUTOINCREMENT,
+			name          TEXT NOT NULL,
+			ip            TEXT NOT NULL,
+			port          INTEGER NOT NULL DEFAULT 22,
+			tag           TEXT NOT NULL DEFAULT 'other',
+			remark        TEXT NOT NULL DEFAULT '',
+			credential_id INTEGER NOT NULL REFERENCES credentials(id),
+			status        TEXT NOT NULL DEFAULT 'unverified' CHECK (status IN ('online','offline','unverified')),
+			latency_ms    INTEGER NOT NULL DEFAULT 0,
+			info_json     TEXT NOT NULL DEFAULT '{}',
+			last_check_at TEXT,
+			created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+			updated_at    TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+			tags          TEXT NOT NULL DEFAULT '[]'
+		)`,
+		`INSERT INTO hosts_new(id,name,ip,port,tag,remark,credential_id,status,latency_ms,info_json,last_check_at,created_at,updated_at,tags)
+		 SELECT id,name,ip,port,tag,remark,credential_id,status,latency_ms,info_json,last_check_at,created_at,updated_at,tags FROM hosts`,
+		`DROP TABLE hosts`,
+		`ALTER TABLE hosts_new RENAME TO hosts`,
+		`CREATE INDEX IF NOT EXISTS idx_hosts_tag ON hosts(tag)`,
+		`CREATE INDEX IF NOT EXISTS idx_hosts_status ON hosts(status)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_hosts_ip_port ON hosts(ip, port)`,
+	}
+	for _, s := range stmts {
+		if _, err := tx.Exec(s); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	ok = true
+	return nil
 }

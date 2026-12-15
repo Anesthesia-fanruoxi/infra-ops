@@ -216,6 +216,7 @@ func BuildFindings(sec sections, osID string) []Finding {
 	fs = append(fs, cronScriptFindings(sec)...)
 	fs = append(fs, atFindings(sec)...)
 	fs = append(fs, autostartFindings(sec)...)
+	fs = append(fs, autostartRiskFindings(sec)...)
 	fs = append(fs, trustFindings(sec)...)
 	fs = append(fs, kernelFindings(sec)...)
 	fs = append(fs, pkgFindings(sec)...)
@@ -1537,8 +1538,35 @@ func autostartFindings(sec sections) []Finding {
 		Evidence: units[:min(len(units), 8)]}}
 }
 
-// ---------------- 内网信任与登录注入面（TRUST） ----------------
+// autostartRiskFindings 自启清单里被启发式判为高危的条目（/tmp 落点、|sh、ld.so.preload、
+// privileged 容器、可疑 modprobe install…）。
+//
+// 单独成一条 danger 而不是只在报告抽屉的页签里展示：这类条目决定「重启之后还在不在」，
+// 是入侵处置的第一优先级；只挂在页签里，看发现项的人会整体漏掉。
+func autostartRiskFindings(sec sections) []Finding {
+	var hits []string
+	for _, it := range ParseAutostart(sec) {
+		if it.Risk != "danger" {
+			continue
+		}
+		line := it.Source + " " + it.Name
+		if it.Target != "" && it.Target != it.Name {
+			line += " → " + it.Target
+		}
+		hits = append(hits, clip(line, 200))
+	}
+	if len(hits) == 0 {
+		return nil
+	}
+	return []Finding{{
+		Module: "持久化", Level: "danger",
+		Title:    fmt.Sprintf("自启项里有 %d 条高危条目（重启后仍会自动起来）", len(hits)),
+		Detail:   "完整清单见报告抽屉「系统自启项」；处置顺序建议：先禁用/删除条目，再清理对应文件与进程",
+		Evidence: hits[:min(len(hits), 8)],
+	}}
+}
 
+// ---------------- 内网信任与登录注入面（TRUST） ----------------
 // trustFindings 消费 TRUST 段：hosts.equiv / .rhosts 有内容即 warn（rhosts 式免密信任的经典后门）；
 // hosts / ld.so.conf.d / profile.d 进素材交 AI 融合（登录注入与动态库劫持判断）。
 func trustFindings(sec sections) []Finding {

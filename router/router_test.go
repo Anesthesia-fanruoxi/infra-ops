@@ -154,3 +154,43 @@ func TestNacosMergedRoutes(t *testing.T) {
 		t.Fatalf("合并命名空间接口数量变了（%d != %d）：新增接口前先确认它不写 Nacos", len(got), len(want))
 	}
 }
+
+// 重新运行是「只读回填」入口：路由必须存在，且不存在的任务要给出可读业务错误，
+// 而不是被 /deploy/tasks/:id 截走或落到空 body 的 404。
+func TestDeployTaskRerunRoute(t *testing.T) {
+	r := setup(t)
+	found := false
+	for _, rt := range r.Routes() {
+		if rt.Method == http.MethodGet && rt.Path == "/api/deploy/tasks/:id/rerun" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("缺少重新运行接口 GET /api/deploy/tasks/:id/rerun")
+	}
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/deploy/tasks/999/rerun", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("业务失败应返回 200 + 业务码，实际 HTTP %d", w.Code)
+	}
+	body := errBody(t, w)
+	if body.Code != resp.CodeNotFound || !strings.Contains(body.Message, "任务不存在") {
+		t.Fatalf("不存在的任务应提示「任务不存在」，实际 code=%d message=%q", body.Code, body.Message)
+	}
+}
+
+// 编排重跑失败步骤的路由：必须挂在 /orchestration/runs/:id 下，且不存在的运行给出可读错误。
+func TestOrchestrationRerunRoute(t *testing.T) {
+	r := setup(t)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/orchestration/runs/999/rerun", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("业务失败应返回 200 + 业务码，实际 HTTP %d", w.Code)
+	}
+	body := errBody(t, w)
+	if body.Code != resp.CodeNotFound || !strings.Contains(body.Message, "运行记录不存在") {
+		t.Fatalf("不存在的运行应提示「运行记录不存在」，实际 code=%d message=%q", body.Code, body.Message)
+	}
+}

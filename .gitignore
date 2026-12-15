@@ -64,4 +64,4 @@ script/__measure_profile/
 .trae/
 
 # 套件模板渲染残留（形如 {{home_dir}} 的占位目录，误生成）
-{{home_dir}}/
+\{\{home_dir\}\}/

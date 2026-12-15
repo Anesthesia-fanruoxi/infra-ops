@@ -68,7 +68,19 @@ window.EsViewsTab = {
                 <el-input v-else v-model="form.time_field" placeholder="@timestamp" style="flex:1;min-width:0;font-family:var(--font-mono)" />
                 <el-button :loading="fetchingTF" :disabled="!matchedIndices.length" @click="fetchTimeFields">获取</el-button>
               </div>
-              <div class="es-qc-hint">点击「获取」读取右侧第一个匹配索引的 date 字段</div>
+              <!-- 候选属于右侧第一个匹配索引：pattern 变了旧候选作废（见 onPatternInput） -->
+              <div class="es-qc-hint" v-if="!timeFields.length && !tfFetched">
+                点击「获取」读取右侧第一个匹配索引的 date 字段（@timestamp 优先）
+              </div>
+              <div class="es-qc-hint" v-else-if="!timeFields.length">
+                该索引未发现 date 类型时间字段，请手动填写（如 @timestamp）
+              </div>
+              <div class="es-qc-hint" v-else-if="!form.time_field">
+                探测到 <b>{{timeFields.length}}</b> 个候选时间字段，请选择其中一个（也可直接输入）
+              </div>
+              <div class="es-qc-hint" v-else>
+                候选 <b>{{timeFields.length}}</b> 个，当前选择 <span class="mono">{{form.time_field}}</span>，下拉可改
+              </div>
             </el-form-item>
           </el-form>
           <div class="es-view-create-footer">
@@ -102,7 +114,7 @@ window.EsViewsTab = {
       form: { name: '', index_pattern: '', time_field: '' },
       dupMsg: '',
       matchedIndices: [], matchedTotal: 0, totalIndices: 0, loadingIdx: false,
-      timeFields: [], fetchingTF: false
+      timeFields: [], tfFetched: false, fetchingTF: false
     }
   },
   computed: {
@@ -147,6 +159,7 @@ window.EsViewsTab = {
       this.form = { name: this.origin.name, index_pattern: this.origin.index_pattern, time_field: this.origin.time_field }
       this.dupMsg = ''
       this.timeFields = []
+      this.tfFetched = false
       this.fetchingTF = false
       this.drawer = true
     },
@@ -165,6 +178,12 @@ window.EsViewsTab = {
     },
     onPatternInput() {
       if (this._matchTimer) clearTimeout(this._matchTimer)
+      // 候选时间字段是「右侧第一个匹配索引」的探测结果：pattern 一变旧候选即作废，
+      // 避免拿着上一轮的列表选出一个在新集合里缺失/类型冲突的字段（后端会 4009）。
+      if (this.timeFields.length || this.tfFetched) {
+        this.timeFields = []
+        this.tfFetched = false
+      }
       this._matchTimer = setTimeout(() => this.matchIndices(), 300)
     },
     // matchIndices 走后端在全部索引里匹配 index_pattern（用与保存同一套 normalizePattern 规则）。
@@ -188,22 +207,29 @@ window.EsViewsTab = {
       const name = (this.form.name || '').trim()
       this.dupMsg = this.views.some(v => v.name === name && v.id !== this.editId) ? '视图名称在同一连接内已存在' : ''
     },
+    // fetchTimeFields 探测「右侧第一个匹配索引」的 date 字段作为候选（多索引 pattern 下探测口径保持不变）。
+    // 唯一的行为修正：**不再把候选列表的第一个自动填进表单** —— 多个候选时由用户自己选；
+    // 只在「没探测到候选」或「已选值不在候选内」时给提示。
     async fetchTimeFields() {
       const first = this.matchedIndices[0]
       if (!first) { this.$message.warning('右侧暂无匹配索引'); return }
       this.fetchingTF = true
       try {
         const r = await api.post('/es/' + this.conn.id + '/index-pattern/probe', { index_pattern: first })
-        if (r.code === 0) {
-          this.timeFields = r.data?.time_fields || []
-          if (this.timeFields.length) {
-            if (!this.form.time_field || !this.timeFields.includes(this.form.time_field)) {
-              this.form.time_field = this.timeFields[0]
-            }
-            this.$message.success('已从索引 ' + first + ' 获取时间字段')
-          } else {
-            this.$message.warning('索引 ' + first + ' 未发现 date 类型时间字段，请手动填写')
-          }
+        if (r.code !== 0) return
+        // 探测期间右侧第一个索引变了（pattern 被改过）→ 这一轮结果作废，避免旧候选盖掉新输入
+        if (this.matchedIndices[0] !== first) return
+        const cands = r.data?.time_fields || []
+        this.timeFields = cands
+        this.tfFetched = true
+        if (!cands.length) {
+          this.$message.warning('索引 ' + first + ' 未发现 date 类型时间字段，请手动填写')
+        } else if (this.form.time_field && !cands.includes(this.form.time_field)) {
+          this.$message.warning('当前时间字段 ' + this.form.time_field + ' 不在候选内，请重新选择')
+        } else if (!this.form.time_field) {
+          this.$message.success('已从索引 ' + first + ' 获取 ' + cands.length + ' 个候选时间字段，请选择其中一个')
+        } else {
+          this.$message.success('候选时间字段已更新（' + cands.length + ' 个）')
         }
       } catch (e) { /* */ } finally { this.fetchingTF = false }
     },

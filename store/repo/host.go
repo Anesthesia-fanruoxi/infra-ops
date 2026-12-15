@@ -41,8 +41,10 @@ func (r *HostRepo) GetByID(id int64) (*model.Host, error) {
 }
 
 // List 主机列表：支持按主机名/IP 排序（IP 按数值八位组比较），默认主机名升序。
-func (r *HostRepo) List(tag, status, name, ip, sortBy, order string, page, pageSize int) ([]model.Host, int64, error) {
-	where, args := buildHostWhere(tag, status, name, ip)
+// keyword 为全局关键字（名称 / IP / 巡检主机名 OR 匹配，作用于全库再分页）；
+// name、ip 仍是精确列模糊条件（AND），供旧调用方兼容。
+func (r *HostRepo) List(tag, status, name, ip, keyword, sortBy, order string, page, pageSize int) ([]model.Host, int64, error) {
+	where, args := buildHostWhere(tag, status, name, ip, keyword)
 
 	var total int64
 	if err := store.DB.QueryRow("SELECT COUNT(*) FROM hosts "+where, args...).Scan(&total); err != nil {
@@ -72,6 +74,10 @@ func (r *HostRepo) List(tag, status, name, ip, sortBy, order string, page, pageS
 
 	SortHosts(items, sortBy, order)
 
+	// pageSize<=0 表示不分页：主机台账前端一次全量渲染（all=1），只排序不切片
+	if pageSize <= 0 {
+		return items, total, nil
+	}
 	offset := (page - 1) * pageSize
 	if offset >= len(items) {
 		return []model.Host{}, total, nil
@@ -135,7 +141,8 @@ func (r *HostRepo) Create(h *model.Host) (int64, error) {
 	)
 	if err != nil {
 		if isUniqueErr(err) {
-			return 0, fmt.Errorf("duplicate name: %w", err)
+			// 保留底层 UNIQUE 原文，供上层区分是 ip+port 还是历史 name 冲突
+			return 0, fmt.Errorf("duplicate host: %w", err)
 		}
 		return 0, fmt.Errorf("host create: %w", err)
 	}
@@ -148,6 +155,9 @@ func (r *HostRepo) Update(id int64, name, ip string, port int, tag, tags, remark
 		`UPDATE hosts SET name=?, ip=?, port=?, tag=?, tags=?, remark=?, credential_id=?, updated_at=datetime('now','localtime') WHERE id=?`,
 		name, ip, port, tag, tags, remark, credentialID, id,
 	)
+	if err != nil && isUniqueErr(err) {
+		return fmt.Errorf("duplicate host: %w", err)
+	}
 	return err
 }
 
@@ -219,15 +229,15 @@ func (r *HostRepo) ListAll() ([]model.Host, error) {
 	return items, rows.Err()
 }
 
-func buildHostWhere(tag, status, name, ip string) (string, []interface{}) {
+func buildHostWhere(tag, status, name, ip, keyword string) (string, []interface{}) {
 	conditions := []string{}
 	args := []interface{}{}
-	if keyword := strings.TrimSpace(tag); keyword != "" {
+	if tagFilter := strings.TrimSpace(tag); tagFilter != "" {
 		// 支持逗号分隔的多选（"web,db"）：任一命中即可。
 		// 这里用**精确匹配**而不是 LIKE 模糊：下拉多选选的是枚举值，
 		// 模糊匹配会让「web」把「web2」也带出来。
 		var or []string
-		for _, one := range strings.Split(keyword, ",") {
+		for _, one := range strings.Split(tagFilter, ",") {
 			one = strings.TrimSpace(one)
 			if one == "" {
 				continue
@@ -243,13 +253,21 @@ func buildHostWhere(tag, status, name, ip string) (string, []interface{}) {
 		conditions = append(conditions, "status=?")
 		args = append(args, status)
 	}
-	if name != "" {
-		conditions = append(conditions, "name LIKE ?")
-		args = append(args, "%"+strings.TrimSpace(name)+"%")
-	}
-	if ip != "" {
-		conditions = append(conditions, "ip LIKE ?")
-		args = append(args, "%"+strings.TrimSpace(ip)+"%")
+	if kw := strings.TrimSpace(keyword); kw != "" {
+		// 全局关键字：全库 OR 匹配台账名 / IP / 巡检主机名，再交给上层分页
+		like := "%" + kw + "%"
+		conditions = append(conditions,
+			`(name LIKE ? OR ip LIKE ? OR IFNULL(json_extract(info_json, '$.hostname'), '') LIKE ?)`)
+		args = append(args, like, like, like)
+	} else {
+		if name != "" {
+			conditions = append(conditions, "name LIKE ?")
+			args = append(args, "%"+strings.TrimSpace(name)+"%")
+		}
+		if ip != "" {
+			conditions = append(conditions, "ip LIKE ?")
+			args = append(args, "%"+strings.TrimSpace(ip)+"%")
+		}
 	}
 	if len(conditions) == 0 {
 		return "", args

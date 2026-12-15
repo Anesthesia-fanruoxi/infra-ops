@@ -62,6 +62,9 @@ window.EsImportTab = {
     <el-button v-if="importing && !showProgress" type="warning" plain @click="showProgress = true">
       查看导入进度
     </el-button>
+    <!-- 没有识别到时间字段时的兜底：写 @timestamp（导入时间），数据视图才有时间轴可用 -->
+    <el-checkbox v-model="autoTimestamp" size="small" :disabled="importing">无时间字段时补 @timestamp</el-checkbox>
+    <span class="es-imp-hint" v-if="analyzed && autoTimestamp && !hasDateField">未识别到时间字段，将按导入时间写入 @timestamp</span>
   </div>
 
   <!-- 检查日志：SSE 按步骤追加（文件类型 → 抽样 → AI 生成），时间 + 状态标记 + 结果，
@@ -143,6 +146,11 @@ window.EsImportTab = {
   <!-- 进度抽屉：关掉 = 转后台继续导，不中断；逐文件清单（完成打勾 / 当前转圈）看处理到哪了 -->
   <el-drawer v-model="showProgress" title="导入进度" size="440px"
     :close-on-click-modal="false" class="es-imp-progress-drawer">
+    <!-- 操作放顶部：清单再长也不会把「取消 / 后台运行」顶到看不见的地方 -->
+    <div class="es-imp-drawer-actions">
+      <el-button v-if="importing" @click="cancel">取消导入</el-button>
+      <el-button type="primary" @click="showProgress = false">{{ importing ? '后台运行' : '关 闭' }}</el-button>
+    </div>
     <div class="es-imp-hint">关闭抽屉不会中断导入，可随时点「查看导入进度」回来看</div>
     <!-- 文件清单：多文件 / 压缩包多条目时逐个打勾；当前处理中的转圈 -->
     <div class="es-imp-filelist" v-if="progressFiles.length">
@@ -160,6 +168,7 @@ window.EsImportTab = {
       <div class="es-imp-progress-meta" v-if="progress">
         <span>已读 <b>{{ fmtNum(progress.read) }}</b></span>
         <span>已写入 <b>{{ fmtNum(progress.indexed) }}</b></span>
+        <span v-if="progress.failed" class="is-bad">失败 <b>{{ fmtNum(progress.failed) }}</b></span>
         <span v-if="progress.skipped">跳过 <b>{{ fmtNum(progress.skipped) }}</b></span>
         <span v-if="progress.origin">当前 {{ progress.origin }}</span>
         <span>{{ fmtMs(progress.elapsed_ms) }}</span>
@@ -186,13 +195,10 @@ window.EsImportTab = {
       <pre v-for="(s, i) in result.skip_samples" :key="i">{{ s }}</pre>
     </div>
     <div class="es-imp-error" v-if="error"><b>导入失败</b><pre>{{ error }}</pre></div>
-    <div class="es-imp-remedy" v-if="result">
-      <el-button v-if="(result.skip_samples || []).length" size="small" @click="refineFromSkips">用跳过样本重新生成 pattern</el-button>
+    <div class="es-imp-remedy" v-if="result || error">
+      <el-button v-if="result && (result.skip_samples || []).length" size="small" @click="refineFromSkips">用跳过样本重新生成 pattern</el-button>
+      <!-- 失败了也给出重建入口：mapping 建错时（如 date 格式不覆盖日志时间戳）只能删索引重来 -->
       <el-button size="small" type="danger" plain :disabled="importing" @click="reimport">重新导入（删除索引重建）</el-button>
-    </div>
-    <div class="es-imp-drawer-actions">
-      <el-button v-if="importing" @click="cancel">取消导入</el-button>
-      <el-button type="primary" @click="showProgress = false">{{ importing ? '后台运行' : '关 闭' }}</el-button>
     </div>
   </el-drawer>
 
@@ -240,6 +246,7 @@ window.EsImportTab = {
       // pattern 由「检查」自动生成后留在这里（无手工编辑入口），随预览/导入送回后端
       patterns: [], definitions: {},
       previewing: false, preview: null, types: {}, renames: {}, fieldKw: '',
+      autoTimestamp: true,
       analyzing: false, analyzed: false, logs: [], aiDraft: '',
       showPreview: false,
       indexExists: null, // null = 还没查过；true/false = 即时校验的结果
@@ -268,6 +275,8 @@ window.EsImportTab = {
       const t = this.types || {}
       return Object.keys(t).sort().map(name => ({ name: name, type: t[name] }))
     },
+    // 预览里已经有一个 date 字段就不补 @timestamp，避免凭空多一个时间维度
+    hasDateField() { return Object.values(this.types || {}).includes('date') },
     // fieldRows 字段定义表的搜索视图：字段多时（上百个）靠它快速定位，不改动 types 本身
     fieldRows() {
       const k = (this.fieldKw || '').trim().toLowerCase()
@@ -365,11 +374,14 @@ window.EsImportTab = {
         index: this.index.trim(),
         create_index: this.createIndex || !!recreate,
         recreate_index: !!recreate,
-        types: (this.createIndex || recreate) ? this.types : {},
+        // types 不只用于建 mapping：写入时也按它转值（日期统一成毫秒时间戳）。
+        // 追加到已有索引同样要带，否则时间字段还是原样字符串，旧 mapping 仍会拒。
+        types: this.types || {},
         renames: this.renames || {},
         patterns: this.patterns || [],
         definitions: this.definitions || {},
         filter: (this.filter || '').trim(),
+        auto_timestamp: !!this.autoTimestamp && !this.hasDateField,
         confirmed: !!confirmed,
         progress_key: key || ''
       }

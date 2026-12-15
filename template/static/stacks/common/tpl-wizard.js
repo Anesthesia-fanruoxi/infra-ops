@@ -127,7 +127,7 @@
             <div class="deploy-host-list deploy-host-list--dialog" v-loading="hostsLoading">
               <label v-for="h in filteredHosts" :key="h.id" class="deploy-host-item" :class="{'deploy-host-item--sel': selectedHostIds.has(h.id), 'deploy-host-item--locked': !!scaleInProtected[h.ip]}">
                 <el-checkbox :model-value="selectedHostIds.has(h.id)" :disabled="!!scaleInProtected[h.ip]" @change="toggleHost(h.id)" />
-                <span class="deploy-host-name">{{h.name}}</span>
+                <span class="deploy-host-name">{{hostLabel(h)}}</span>
                 <span class="mono deploy-host-ip">{{h.ip}}</span>
                 <span class="tag-badge other" style="font-size:10px">{{h.tag || 'other'}}</span>
                 <span class="status-badge" :class="h.status"><span class="dot"></span>{{h.status==='online'?'在线':h.status==='offline'?'离线':'未验证'}}</span>
@@ -202,7 +202,7 @@
       <div class="deploy-host-vars-list">
         <div class="deploy-host-var-row" v-for="h in selectedHosts" :key="h.id">
           <div class="deploy-host-var-rowhead">
-            <span class="deploy-host-name">{{h.name}}</span>
+            <span class="deploy-host-name">{{hostLabel(h)}}</span>
             <span class="mono deploy-host-ip">{{h.ip}}</span>
             <el-tag v-if="useRolePlan" size="small" type="info">{{hostRolePlanSummary(h) || '工作节点'}}</el-tag>
             <el-tag v-else-if="needMaster" size="small" :type="h.id===masterHostId ? 'danger' : 'info'">{{hostRoleTag(h)}}</el-tag>

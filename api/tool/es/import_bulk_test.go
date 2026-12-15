@@ -2,6 +2,7 @@ package es
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -169,5 +170,60 @@ func TestBulkWriterAutoFlush(t *testing.T) {
 	}
 	if batches != 1 {
 		t.Fatalf("缓冲为空时 Flush 不该发请求，实际共 %d 次", batches)
+	}
+}
+
+// TestBulkWriterAbortsWhenFirstBatchAllRejected 首批全被 ES 拒（索引只读 / mapping 冲突等）时立刻中止：
+// 继续读下去只会「只读不写」，让用户白等几百万行。
+func TestBulkWriterAbortsWhenFirstBatchAllRejected(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"errors":true,"items":[
+			{"index":{"status":403,"error":{"type":"cluster_block_exception","reason":"index [logs] blocked by: FORBIDDEN/12/index read-only"}}},
+			{"index":{"status":403,"error":{"type":"cluster_block_exception","reason":"index [logs] blocked by: FORBIDDEN/12/index read-only"}}}
+		]}`)
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	w := newBulkWriter(newTestClient(t, srv.URL), "logs", "", 100)
+	if err := w.Add(ctx, map[string]any{"a": 1}, "l:1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Add(ctx, map[string]any{"a": 2}, "l:2"); err != nil {
+		t.Fatal(err)
+	}
+	err := w.Flush(ctx)
+	if err == nil || !strings.Contains(err.Error(), "全部被 ES 拒绝") {
+		t.Fatalf("首批全失败应立即中止并带原因，实际 %v", err)
+	}
+	if !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("中止信息要带 ES 的原始原因，实际 %v", err)
+	}
+}
+
+// TestBulkWriterEmptyItems 响应没有 items（代理改写等）不能被当成「写入成功」。
+func TestBulkWriterEmptyItems(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"errors":false,"items":[]}`)
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	w := newBulkWriter(newTestClient(t, srv.URL), "logs", "", 100)
+	if err := w.Add(ctx, map[string]any{"a": 1}, "l:1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Flush(ctx); err == nil || !strings.Contains(err.Error(), "没有结果条目") {
+		t.Fatalf("空 items 应报错，实际 %v", err)
+	}
+}
+
+// TestBulkWriterEmptyDocIsSkip 类型转换把字段全丢掉时按跳过处理，不静默丢弃。
+func TestBulkWriterEmptyDocIsSkip(t *testing.T) {
+	w := newBulkWriter(newTestClient(t, "http://127.0.0.1:1"), "logs", "", 100)
+	err := w.Add(context.Background(), map[string]any{}, "l:1")
+	var se *skipError
+	if !errors.As(err, &se) {
+		t.Fatalf("空文档应返回 skipError，实际 %v", err)
 	}
 }

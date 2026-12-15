@@ -169,6 +169,33 @@ func TestLongLineNotTruncated(t *testing.T) {
 	}
 }
 
+// TestOverLimitLineSkippedNotFatal 超过单行上限的日志行只跳过这一条，后续行继续导入。
+// 旧实现用 bufio.Scanner：一旦 ErrTooLong 就无法继续，整份导入以 token too long 失败。
+func TestOverLimitLineSkippedNotFatal(t *testing.T) {
+	big := strings.Repeat("x", sourceMaxLineBytes+1024)
+	recs, skips := drainSource(t, openFileSource(t, writeTemp(t, "huge.log",
+		"first line\n"+big+"\nafter line\n")))
+	if len(recs) != 2 || recs[0].Text != "first line" || recs[1].Text != "after line" {
+		t.Fatalf("超长行后面的内容应继续导入，实际 %d 条", len(recs))
+	}
+	if len(skips) != 1 || !strings.Contains(skips[0], "单行超过") {
+		t.Fatalf("应记录一条跳过原因，实际 %v", skips)
+	}
+}
+
+// TestOverLimitLineInJSONL 值流模式同样只跳过超长行，前后两条 JSON 正常解析。
+func TestOverLimitLineInJSONL(t *testing.T) {
+	big := strings.Repeat("y", sourceMaxLineBytes+1024)
+	recs, skips := drainSource(t, openFileSource(t, writeTemp(t, "huge.jsonl",
+		"{\"a\":1}\n"+big+"\n{\"a\":2}\n")))
+	if len(recs) != 2 {
+		t.Fatalf("前后两条 JSON 应正常导入，实际 %d 条", len(recs))
+	}
+	if len(skips) != 1 || !strings.Contains(skips[0], "单行超过") {
+		t.Fatalf("应记录一条跳过原因，实际 %v", skips)
+	}
+}
+
 func TestSafeJoinRejectsEscape(t *testing.T) {
 	root := t.TempDir()
 	if _, ok := safeJoin(root, "../../evil.txt"); ok {

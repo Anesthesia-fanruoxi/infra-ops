@@ -17,6 +17,8 @@
       modelValue: { type: [Number, String], default: 0 },
       conns: { type: Array, default: () => [] },
       loading: { type: Boolean, default: false },
+      // 已完成主机的变量锁定：编排二次编辑时整个下拉置灰
+      disabled: { type: Boolean, default: false },
       placeholder: { type: String, default: '手动填写地址（或选择平台 MySQL 连接）' }
     },
     emits: ['update:modelValue', 'change'],
@@ -36,7 +38,7 @@
     },
     template: `
       <el-select size="small" style="width:100%" :model-value="picked" @change="onPick"
-                 :loading="loading" :placeholder="placeholder" :teleported="false">
+                 :loading="loading" :disabled="disabled" :placeholder="placeholder" :teleported="false">
         <el-option label="手动填写地址" :value="0" />
         <el-option v-for="c in conns" :key="c.id" :value="c.id" :label="label(c)" />
       </el-select>`

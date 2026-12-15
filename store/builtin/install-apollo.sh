@@ -13,10 +13,20 @@ DB_USER="{{db_username}}"
 DB_PASS="{{db_password}}"
 CONFIG_PORT="{{config_port}}"
 ADMIN_PORT="{{admin_port}}"
+PORTAL_PORT="{{portal_port}}"
 HOME_DIR="{{home_dir}}"
 IMAGE_CONFIG="{{image_config}}"
 IMAGE_ADMIN="{{image_admin}}"
+IMAGE_PORTAL="{{image_portal}}"
 JAVA_OPTS="{{java_opts}}"
+DEPLOY_PORTAL="{{deploy_portal}}"
+
+# Portal 开关只认 yes/no：历史任务里没有该变量时会渲染成空（或字面量），一律按「部署」处理
+case "${DEPLOY_PORTAL}" in
+  ""|*"{"*) DEPLOY_PORTAL=yes;;
+  yes|no) ;;
+  *) echo "「同时部署 Portal」只支持 yes/no，当前值：${DEPLOY_PORTAL}"; exit 1;;
+esac
 
 # 地址与端口由平台一处拆分（api/shared.ApplyMySQLConn）：{{db_host}} 是裸主机，{{db_port}} 是端口。
 # 脚本不再解析 host[:port] —— 每个脚本各拆一遍，拆漏一步就会拼出 ip:3306:3306。
@@ -32,6 +42,8 @@ DB_PASS_C="$(esc_compose "${DB_PASS}")"
 # allowPublicKeyRetrieval：MySQL 8 默认 caching_sha2_password，在 useSSL=false 下
 # 如果不允许取公钥，认证阶段就会失败，Spring 侧表现成 Hibernate 拿不到 dialect（误导性极强）。
 JDBC="jdbc:mysql://${MYSQL_HOST}:${DB_PORT}/ApolloConfigDB?characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true"
+# Portal 用的是全局唯一的 ApolloPortalDB（一套 Portal 管理多环境），与每环境一套的 ApolloConfigDB 不同库
+PORTAL_JDBC="jdbc:mysql://${MYSQL_HOST}:${DB_PORT}/ApolloPortalDB?characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true"
 
 # ==== 共享网络 ====
 NET=middleware_net
@@ -95,7 +107,7 @@ echo "校验 MySQL ${MYSQL_HOST}:${DB_PORT} ..."
 wait_tcp 10 "${MYSQL_HOST}" "${DB_PORT}" || { echo "无法连接 MySQL ${MYSQL_HOST}:${DB_PORT}，请确认地址、网络与防火墙"; exit 1; }
 echo "[MySQL] ${MYSQL_HOST}:${DB_PORT} TCP 可达"
 
-mkdir -p "${HOME_DIR}/logs-config" "${HOME_DIR}/logs-admin"
+mkdir -p "${HOME_DIR}/logs-config" "${HOME_DIR}/logs-admin" "${HOME_DIR}/logs-portal"
 cat > "${HOME_DIR}/apollo-configdb.sql" <<'SQLEOF'
 @@APOLLO_SQL@@
 SQLEOF
@@ -130,7 +142,52 @@ db_exec -e "CREATE USER IF NOT EXISTS '${DB_USER}'@'%' IDENTIFIED BY '${DB_PASS}
   || { echo "[DB] 创建应用账号或授权失败，见上方 mysql 报错"; exit 1; }
 echo "[DB] 应用账号 ${DB_USER} 就绪（权限限定 ApolloConfigDB.*）"
 
-# ==== 生成 compose 文件（Config + Admin 同一份 compose，容器名互连，不需要填 Config 地址）====
+# ==== ApolloPortalDB（可选）：Portal 的库 ====
+# 与 ApolloConfigDB 不同：Portal 全局只需一套库，它管理多个环境的 Config/Admin。
+if [ "${DEPLOY_PORTAL}" = "yes" ]; then
+  cat > "${HOME_DIR}/apollo-portaldb.sql" <<'SQLEOF'
+@@APOLLO_PORTAL_SQL@@
+SQLEOF
+
+  echo "初始化 ApolloPortalDB（建库 + 官方表结构，已初始化则跳过）..."
+  if ! HAS_PORTAL_TABLE=$(db_exec -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='ApolloPortalDB' AND table_name='ServerConfig'" 2>/tmp/apollo_portal_db_probe.err); then
+    echo "[DB] 查询 ApolloPortalDB 的 information_schema 失败，mysql 原始报错："
+    tail -5 /tmp/apollo_portal_db_probe.err 2>/dev/null || true
+    echo "     排查方向：管理员账号 ${DB_ADMIN_USER} 能否从本机登录、密码是否正确、账号是否有 information_schema 读权限"
+    exit 1
+  fi
+  HAS_PORTAL_TABLE=$(printf '%s' "${HAS_PORTAL_TABLE}" | tr -dc '0-9')
+  echo "[DB] ApolloPortalDB ServerConfig 存在标记 = ${HAS_PORTAL_TABLE:-空}（1=已初始化，0=未初始化）"
+  if [ "${HAS_PORTAL_TABLE}" != "1" ]; then
+    echo "[DB] 创建数据库 ApolloPortalDB（utf8mb4）..."
+    db_exec -e "CREATE DATABASE IF NOT EXISTS ApolloPortalDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" \
+      || { echo "[DB] 建库失败，见上方 mysql 报错"; exit 1; }
+    echo "[DB] 导入官方表结构 apollo-portaldb.sql（$(wc -l < "${HOME_DIR}/apollo-portaldb.sql") 行）..."
+    db_exec -D ApolloPortalDB < "${HOME_DIR}/apollo-portaldb.sql" \
+      || { echo "[DB] 导入 ApolloPortalDB 表结构失败，见上方 mysql 报错"; exit 1; }
+    echo "[DB] ApolloPortalDB 表结构导入完成（默认管理员 apollo / admin）"
+  else
+    echo "[DB] ApolloPortalDB 已初始化，跳过建库与导表"
+  fi
+  echo "[DB] 授予应用账号 ${DB_USER} 对 ApolloPortalDB.* 的权限 ..."
+  db_exec -e "GRANT ALL PRIVILEGES ON ApolloPortalDB.* TO '${DB_USER}'@'%'; FLUSH PRIVILEGES;" \
+    || { echo "[DB] 授权 ApolloPortalDB.* 失败，见上方 mysql 报错"; exit 1; }
+
+  # Portal 靠 ServerConfig 找各环境的 ConfigService：apollo.portal.envs 是环境列表（大小写不敏感），
+  # apollo.portal.meta.servers 的 key 必须大写。用 INSERT ... ON DUPLICATE KEY UPDATE，
+  # 不用 UPDATE：缺行时 UPDATE 静默 0 行，Portal 起来后环境列表全空，排查成本极高。
+  # 重跑时这里会把 meta 地址刷成当前主机 IP + Config 端口，换机/改端口不会留下旧地址。
+  echo "[DB] 写入 Portal 环境列表与 Meta 地址（dev → http://{{__ip}}:${CONFIG_PORT}）..."
+  db_exec -D ApolloPortalDB -e "
+INSERT INTO \`ServerConfig\` (\`Key\`,\`Value\`,\`Comment\`) VALUES
+  ('apollo.portal.envs','dev','可支持的环境列表'),
+  ('apollo.portal.meta.servers','{\"DEV\":\"http://{{__ip}}:${CONFIG_PORT}\"}','各环境Meta Service列表')
+ON DUPLICATE KEY UPDATE \`Value\`=VALUES(\`Value\`);" \
+    || { echo "[DB] 写入 Portal ServerConfig 失败，见上方 mysql 报错"; exit 1; }
+  echo "[DB] Portal 环境配置就绪（apollo.portal.envs=dev）"
+fi
+
+# ==== 生成 compose 文件（Config + Admin + Portal 同一份 compose，容器名互连，不需要填 Config 地址）====
 cat > "${HOME_DIR}/compose.yml" <<YAMLEOF
 name: apollo
 services:
@@ -174,6 +231,36 @@ services:
       - ${HOME_DIR}/logs-admin:/opt/logs
     networks:
       - middleware_net
+YAMLEOF
+
+# Portal 用独立的 ApolloPortalDB；meta 走宿主机 IP（容器内经 middleware_net 也能到，但用对外地址
+# 与客户端口径一致，换网络模式时不会失效）。APOLLO_PORTAL_ENVS=dev 与上面的 ServerConfig 对齐。
+if [ "${DEPLOY_PORTAL}" = "yes" ]; then
+cat >> "${HOME_DIR}/compose.yml" <<YAMLEOF
+
+  apollo-portal:
+    image: ${IMAGE_PORTAL}
+    container_name: apollo-portal
+    restart: always
+    depends_on:
+      - apollo-configservice
+    ports:
+      - "${PORTAL_PORT}:8070"
+    environment:
+      SPRING_DATASOURCE_URL: "${PORTAL_JDBC}"
+      SPRING_DATASOURCE_USERNAME: ${DB_USER}
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASS_C}
+      APOLLO_PORTAL_ENVS: "dev"
+      DEV_META: "http://{{__ip}}:${CONFIG_PORT}"
+      JAVA_OPTS: "${JAVA_OPTS}"
+    volumes:
+      - ${HOME_DIR}/logs-portal:/opt/logs
+    networks:
+      - middleware_net
+YAMLEOF
+fi
+
+cat >> "${HOME_DIR}/compose.yml" <<YAMLEOF
 
 networks:
   middleware_net:
@@ -181,13 +268,21 @@ networks:
 YAMLEOF
 
 # ==== 拉取并启动 ====
-echo "拉取镜像 ${IMAGE_CONFIG} 与 ${IMAGE_ADMIN}"
+PULL_IMAGES="${IMAGE_CONFIG} ${IMAGE_ADMIN}"
+if [ "${DEPLOY_PORTAL}" = "yes" ]; then
+  PULL_IMAGES="${PULL_IMAGES} ${IMAGE_PORTAL}"
+fi
+echo "拉取镜像 ${PULL_IMAGES}（已有层会复用）"
 docker compose -f "${HOME_DIR}/compose.yml" pull
 # compose 的端口冲突报错是底层 daemon 文案（Bind for 0.0.0.0:8090 failed），
 # 这里补一段"谁占着端口"的现场，省得再去翻 docker ps / ss。
 if ! docker compose -f "${HOME_DIR}/compose.yml" up -d; then
   echo "[错误] 容器启动失败，端口占用情况："
-  for p in "${CONFIG_PORT}" "${ADMIN_PORT}"; do
+  USED_PORTS="${CONFIG_PORT} ${ADMIN_PORT}"
+  if [ "${DEPLOY_PORTAL}" = "yes" ]; then
+    USED_PORTS="${USED_PORTS} ${PORTAL_PORT}"
+  fi
+  for p in ${USED_PORTS}; do
     echo "  ---- 端口 ${p} ----"
     if command -v ss >/dev/null 2>&1; then
       ss -lntp 2>/dev/null | awk -v p="$p" 'NR==1 || $4 ~ (":" p "$")' || true
@@ -220,9 +315,24 @@ if ! wait_svc apollo-adminservice "${ADMIN_PORT}" 60; then
   docker logs apollo-adminservice --tail 40 2>&1 || true
   exit 1
 fi
+# Portal 是 Spring Boot + 数据库 + 前端资源，首次启动比 Config/Admin 慢，给 180s
+if [ "${DEPLOY_PORTAL}" = "yes" ]; then
+  if ! wait_svc apollo-portal "${PORTAL_PORT}" 90; then
+    echo "Apollo Portal 启动超时，最近日志:"
+    docker logs apollo-portal --tail 40 2>&1 || true
+    echo "  常见原因：ApolloPortalDB 连接不通、Java 堆不足（调大 JVM 参数后重跑）"
+    exit 1
+  fi
+fi
 
 echo "Apollo 已就绪:"
 echo "  ConfigService  http://{{__ip}}:${CONFIG_PORT}   （Eureka: http://{{__ip}}:${CONFIG_PORT}/eureka/）"
 echo "  AdminService   http://{{__ip}}:${ADMIN_PORT}"
+if [ "${DEPLOY_PORTAL}" = "yes" ]; then
+  echo "  Portal         http://{{__ip}}:${PORTAL_PORT}   默认账号 apollo / admin（首次登录后请在「管理员工具」改密）"
+fi
 echo "客户端接入: apollo.meta=http://{{__ip}}:${CONFIG_PORT}"
 echo "数据库: ${MYSQL_HOST}:${DB_PORT}/ApolloConfigDB  账号 ${DB_USER} / ${DB_PASS}（权限限定在 ApolloConfigDB.*）"
+if [ "${DEPLOY_PORTAL}" = "yes" ]; then
+  echo "        ${MYSQL_HOST}:${DB_PORT}/ApolloPortalDB  同一账号，权限限定在 ApolloConfigDB.* / ApolloPortalDB.*"
+fi

@@ -129,9 +129,10 @@ func (h *deployHandler) execute(taskID int64) {
 			}
 			rendered = shared.ApplyHostVars(rendered, seq, rec)
 
-			// 前置依赖检查：不满足则该主机直接失败，不执行主脚本
-			if hint := CheckRequires(h.hostRepo, h.credRepo, h.cryptoS, h.sshC, rec.HostID, TemplateRequires(tpl)); hint != "" {
-				publish(rec, "failed", "", "前置依赖不满足："+hint)
+			// 前置依赖检查：不满足则该主机直接失败，不执行主脚本。
+			// 提示由 CheckRequires 组装好（依赖缺失 / 连不上主机是两种文案），这里原样上报。
+			if msg := CheckRequires(h.hostRepo, h.credRepo, h.cryptoS, h.sshC, rec.HostID, TemplateRequires(tpl)); msg != "" {
+				publish(rec, "failed", "", msg)
 				return
 			}
 			// 离线资产：优先把平台本地已有的文件推到目标机，脚本检测到文件已存在就不再下载。

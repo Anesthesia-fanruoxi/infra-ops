@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 
@@ -25,10 +26,11 @@ type Handler struct {
 	repo    *repo.CredentialRepo
 	cryptoS *crypto.Service
 	bus     *eventbus.Bus
+	audit   *repo.AuditRepo
 }
 
-func NewHandler(repo *repo.CredentialRepo, cs *crypto.Service, bus *eventbus.Bus) *Handler {
-	return &Handler{repo: repo, cryptoS: cs, bus: bus}
+func NewHandler(credRepo *repo.CredentialRepo, cs *crypto.Service, bus *eventbus.Bus, audit *repo.AuditRepo) *Handler {
+	return &Handler{repo: credRepo, cryptoS: cs, bus: bus, audit: audit}
 }
 
 type createReq struct {
@@ -50,7 +52,7 @@ type updateReq struct {
 // List GET /api/credentials
 func (h *Handler) List(c *gin.Context) {
 	keyword := c.Query("keyword")
-	page, pageSize := shared.ParsePage(c)
+	page, pageSize := shared.ParsePageOrAll(c)
 
 	items, total, err := h.repo.List(keyword, page, pageSize)
 	if err != nil {
@@ -79,6 +81,66 @@ func (h *Handler) List(c *gin.Context) {
 	}
 
 	resp.OK(c, resp.PageData{List: list, Total: total, Page: page, PageSize: pageSize})
+}
+
+// Reveal GET /api/credentials/{id}/secret
+//
+// 单机桌面形态不对外监听端口、也没有认证，密文与主密钥本来就躺在同一份本地数据里：
+// 在这里坚持「存进去就再也看不到」只会把忘记密码的用户堵死，并不构成真实防护。
+// 因此提供明文查看；但查看本身是敏感动作，手工补一条审计 —— 审计中间件只覆盖写方法，
+// 用 GET 是为了不把「读」伪装成「写」，审计记录单独补齐。
+func (h *Handler) Reveal(c *gin.Context) {
+	id := shared.ParseID(c)
+	if id == 0 {
+		resp.Fail(c, resp.CodeBadRequest, "无效的凭据 ID")
+		return
+	}
+
+	item, err := h.repo.GetByID(id)
+	if err != nil {
+		resp.ErrHTTP(c, 500, resp.CodeInternal, "查询凭据失败")
+		return
+	}
+	if item == nil {
+		resp.Fail(c, resp.CodeNotFound, "凭据不存在")
+		return
+	}
+
+	plain, err := h.cryptoS.Decrypt(item.EncryptedSecret)
+	if err != nil {
+		// 主密钥换过（换机/重装/手改配置）后旧密文无法解开，只能重新录入
+		resp.ErrHTTP(c, 500, resp.CodeInternal, "解密失败：主密钥可能已更换，请重新录入该凭据")
+		return
+	}
+
+	h.auditReveal(item)
+
+	resp.OK(c, gin.H{
+		"id":       item.ID,
+		"name":     item.Name,
+		"type":     item.Type,
+		"username": item.Username,
+		"secret":   string(plain),
+	})
+}
+
+// auditReveal 记录「什么时候看了哪条凭据的明文」（单机形态没有操作者身份）。
+// Message 只放凭据名，绝不带明文本身。
+func (h *Handler) auditReveal(item *model.Credential) {
+	if h.audit == nil {
+		return
+	}
+	err := h.audit.Create(&model.AuditLog{
+		Action:     "GET /credentials/:id/secret",
+		TargetType: "credentials",
+		TargetID:   item.ID,
+		HTTPStatus: 200,
+		Code:       0,
+		Message:    "读取凭据明文：" + item.Name,
+	})
+	if err != nil {
+		log.Printf("audit reveal credential %d failed: %v", item.ID, err)
+	}
 }
 
 // Create POST /api/credentials

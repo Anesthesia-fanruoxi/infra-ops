@@ -151,7 +151,7 @@ func (h *Handler) emitHostOverview(c *gin.Context) {
 	if h.hostRepo == nil {
 		return
 	}
-	items, total, err := h.hostRepo.List("", "", "", "", "name", "asc", 1, 6)
+	items, total, err := h.hostRepo.List("", "", "", "", "", "name", "asc", 1, 6)
 	if err != nil {
 		return
 	}

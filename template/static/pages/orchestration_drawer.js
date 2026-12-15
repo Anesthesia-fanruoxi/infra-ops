@@ -23,6 +23,15 @@ window.OrchDrawerMixin = {
     runBadgeLabel() {
       return { running: '运行中', success: '成功', partial: '部分成功', failed: '失败' }[this.runStatus] || this.runStatus
     },
+    // 已结束且还有失败单元 / 追加了尚未执行的步骤：给「重跑失败 / 继续执行」入口
+    canRerunRun() {
+      if (this.runStatus === 'failed' || this.runStatus === 'partial') return true
+      return !!(this.runMeta && this.runMeta.pending_steps > 0)
+    },
+    // 有追加步骤时按钮叫「继续执行」，否则是「重跑失败步骤」
+    rerunLabel() {
+      return (this.runMeta && this.runMeta.pending_steps > 0) ? '继续执行' : '重跑失败步骤'
+    },
     filteredLogs() {
       if (!this.logFilterIp) return this.drawerLogs
       return this.drawerLogs.filter(l => l.ip === this.logFilterIp)
@@ -182,6 +191,30 @@ window.OrchDrawerMixin = {
         const r = await api.get('/orchestration/runs/' + runId)
         if (r.code === 0) { this.runMeta = r.data.run; this.runStatus = r.data.run.status }
       } catch (e) {}
+    },
+    /* ===== 重跑失败步骤 =====
+       原地复用同一条运行：后端只把 failed / skipped 的单元重置为 pending，
+       已成功的保持 success，引擎不执行它们 —— 因此不会重复安装已装好的组件。 */
+    async rerunRun(runId, pendingCount) {
+      if (!runId) return
+      // 从列表调用时没有 runMeta，用行上的 pending_steps 决定文案
+      const pending = pendingCount != null
+        ? pendingCount
+        : ((this.runMeta && this.runMeta.pending_steps) || 0)
+      const msg = pending > 0
+        ? '将执行追加的 ' + pending + ' 个待执行单元（失败的步骤一并重跑），已完成的步骤自动跳过、不会重复安装。确认开始？'
+        : '将只重跑失败与被连带跳过的步骤，已成功的步骤自动跳过（不会重复安装）。确认开始？'
+      try {
+        await ElMessageBox.confirm(msg, pending > 0 ? '继续执行' : '重跑失败步骤',
+          { type: 'warning', confirmButtonText: pending > 0 ? '开始执行' : '开始重跑', cancelButtonText: '取消' })
+      } catch (e) { return }
+      try {
+        const r = await api.post('/orchestration/runs/' + runId + '/rerun', {})
+        if (r.code !== 0) { ElMessage.error(r.message || '执行失败'); return }
+        ElMessage.success('已开始执行 ' + (r.data?.retry_cells || 0) + ' 个单元，已完成步骤自动跳过')
+        if (typeof this.loadList === 'function') this.loadList()
+        await this.openRunDrawer(runId) // 重连 SSE，抽屉切回运行中视图
+      } catch (e) { /* 请求错误已由统一出口提示 */ }
     },
     /* ===== 日志滚动 ===== */
     onLogScroll(e) {
