@@ -77,6 +77,30 @@ func parse(raw string) (connection, error) {
 }
 
 func (v connection) request(ctx context.Context, path, body string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	stream, err := v.open(ctx, path, body)
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Close()
+	const max = 32 << 20
+	data, e := io.ReadAll(io.LimitReader(stream, max+1))
+	if len(data) > max {
+		return nil, errors.New("响应超过 32 MB，请缩小命名空间范围")
+	}
+	return data, e
+}
+
+func (v connection) open(ctx context.Context, path, body string) (io.ReadCloser, error) {
+	method := "GET"
+	if body != "" {
+		method = "PATCH"
+	}
+	return v.openMethod(ctx, method, path, body)
+}
+
+func (v connection) openMethod(ctx context.Context, method, path, body string) (io.ReadCloser, error) {
 	u, e := url.Parse(v.Server)
 	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("需要有效的 HTTPS API Server 地址")
@@ -99,11 +123,7 @@ func (v connection) request(ctx context.Context, path, body string) ([]byte, err
 		}
 		conf.Certificates = []tls.Certificate{pair}
 	}
-	client := http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{TLSClientConfig: conf, DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	method := "GET"
-	if body != "" {
-		method = "PATCH"
-	}
+	client := http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 12 * time.Second, TLSHandshakeTimeout: 12 * time.Second, TLSClientConfig: conf, DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, e := http.NewRequestWithContext(ctx, method, v.Server+path, strings.NewReader(body))
 	if e != nil {
 		return nil, errors.New("请求地址无效")
@@ -111,21 +131,18 @@ func (v connection) request(ctx context.Context, path, body string) ([]byte, err
 	if v.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+v.Token)
 	}
-	if body != "" {
+	if method == "DELETE" {
+		req.Header.Set("Content-Type", "application/json")
+	} else if body != "" {
 		req.Header.Set("Content-Type", "application/merge-patch+json")
 	}
 	r, e := client.Do(req)
 	if e != nil {
 		return nil, fmt.Errorf("集群连接失败：%w", e)
 	}
-	defer r.Body.Close()
 	if r.StatusCode/100 != 2 {
+		r.Body.Close()
 		return nil, fmt.Errorf("集群返回 HTTP %d %s", r.StatusCode, http.StatusText(r.StatusCode))
 	}
-	const max = 32 << 20
-	data, e := io.ReadAll(io.LimitReader(r.Body, max+1))
-	if len(data) > max {
-		return nil, errors.New("响应超过 32 MB，请缩小命名空间范围")
-	}
-	return data, e
+	return r.Body, nil
 }

@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -27,8 +28,36 @@ func Register(g *gin.RouterGroup, key *crypto.Service) {
 	g.GET("", wrap(h.list))
 	g.POST("", wrap(h.save))
 	g.DELETE("/:id", wrap(h.remove))
+	g.DELETE("/:id/pods/:ns/:name", wrap(h.deletePod))
 	g.GET("/:id/:kind", wrap(h.resource))
+	g.GET("/:id/:kind/stream", h.stream)
+	g.POST("/:id/exec/input", wrap(h.execInput))
+	g.POST("/:id/exec/resize", wrap(h.execResize))
+	g.POST("/:id/files/write", wrap(h.fileWrite))
+	g.POST("/:id/files/mkdir", wrap(h.fileMkdir))
+	g.POST("/:id/files/rename", wrap(h.fileRename))
+	g.POST("/:id/files/delete", wrap(h.fileDelete))
 	g.PATCH("/:id/deployments/:ns/:name/:action", wrap(h.resource))
+}
+func (h handler) deletePod(c *gin.Context) (any, error) {
+	ns, name, uid := c.Param("ns"), c.Param("name"), c.Query("uid")
+	if !valid.MatchString(ns) || !valid.MatchString(name) || strings.TrimSpace(uid) == "" {
+		return nil, errors.New("缺少有效的命名空间、Pod 名称或 UID")
+	}
+	v, err := h.load(c, c.Param("id"))
+	if err != nil {
+		return nil, err
+	}
+	// 同名 Pod 重建后 UID 已变，禁止删除替代实例。保留集群默认优雅终止时间。
+	body, _ := json.Marshal(gin.H{"kind": "DeleteOptions", "apiVersion": "v1", "preconditions": gin.H{"uid": uid}})
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
+	defer cancel()
+	stream, err := v.openMethod(ctx, "DELETE", "/api/v1/namespaces/"+ns+"/pods/"+name, string(body))
+	if err != nil {
+		return nil, err
+	}
+	stream.Close()
+	return true, nil
 }
 func wrap(f func(*gin.Context) (any, error)) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -130,7 +159,15 @@ func version(c *gin.Context, v connection) (any, error) {
 }
 
 var valid = regexp.MustCompile("^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$")
-var paths = map[string]string{"persistentvolumeclaims": "/api/v1", "podmetrics": "/apis/metrics.k8s.io/v1beta1", "namespaces": "/api/v1", "pods": "/api/v1", "events": "/api/v1", "services": "/api/v1", "deployments": "/apis/apps/v1", "statefulsets": "/apis/apps/v1", "daemonsets": "/apis/apps/v1", "jobs": "/apis/batch/v1", "cronjobs": "/apis/batch/v1", "ingresses": "/apis/networking.k8s.io/v1"}
+var paths = map[string]string{"replicasets": "/apis/apps/v1", "controllerrevisions": "/apis/apps/v1", "persistentvolumeclaims": "/api/v1", "podmetrics": "/apis/metrics.k8s.io/v1beta1", "configmaps": "/api/v1", "secrets": "/api/v1", "pods": "/api/v1", "events": "/api/v1", "services": "/api/v1", "deployments": "/apis/apps/v1", "statefulsets": "/apis/apps/v1", "daemonsets": "/apis/apps/v1", "jobs": "/apis/batch/v1", "cronjobs": "/apis/batch/v1", "ingresses": "/apis/networking.k8s.io/v1"}
+
+var clusterPaths = map[string]string{
+	"nodes":          "/api/v1/nodes",
+	"namespaces":     "/api/v1/namespaces",
+	"nodemetrics":    "/apis/metrics.k8s.io/v1beta1/nodes",
+	"storageclasses": "/apis/storage.k8s.io/v1/storageclasses",
+	"clusterclaims":  "/api/v1/persistentvolumeclaims",
+}
 
 func (h handler) resource(c *gin.Context) (any, error) {
 	v, e := h.load(c, c.Param("id"))
@@ -140,6 +177,12 @@ func (h handler) resource(c *gin.Context) (any, error) {
 	kind, ns, name := c.Param("kind"), c.Query("ns"), c.Query("name")
 	if kind == "version" {
 		return version(c, v)
+	}
+	if kind == "files" {
+		return h.fileList(c, v)
+	}
+	if kind == "fileread" {
+		return h.fileRead(c, v)
 	}
 	patch := c.Request.Method == "PATCH"
 	if patch {
@@ -151,20 +194,39 @@ func (h handler) resource(c *gin.Context) (any, error) {
 	if logs {
 		kind = "pods"
 	}
-	path, ok := paths[kind]
-	if !ok || ns != "" && !valid.MatchString(ns) {
-		return nil, errors.New("资源或命名空间无效")
+	path, global := clusterPaths[kind]
+	// 节点详情只允许固定选择器，避免跨空间拉取无关资源。
+	switch kind {
+	case "nodeinfo", "nodeusage", "nodepods", "nodeevents":
+		if !valid.MatchString(name) {
+			return nil, errors.New("节点名称无效")
+		}
+		global = true
+		switch kind {
+		case "nodeinfo":
+			path = "/api/v1/nodes/" + name
+		case "nodeusage":
+			path = "/apis/metrics.k8s.io/v1beta1/nodes/" + name
+		case "nodepods":
+			path = "/api/v1/pods?fieldSelector=spec.nodeName%3D" + name
+		case "nodeevents":
+			path = "/api/v1/events?fieldSelector=involvedObject.kind%3DNode%2CinvolvedObject.name%3D" + name
+		}
 	}
-	if kind != "namespaces" {
+	if !global {
+		base, ok := paths[kind]
+		if !ok || ns != "" && !valid.MatchString(ns) {
+			return nil, errors.New("资源或命名空间无效")
+		}
 		if ns == "" {
 			ns = "default"
 		}
-		path += "/namespaces/" + ns
+		path = base + "/namespaces/" + ns
+		if kind == "podmetrics" {
+			kind = "pods"
+		}
+		path += "/" + kind
 	}
-	if kind == "podmetrics" {
-		kind = "pods"
-	}
-	path += "/" + kind
 	body := ""
 	if patch || logs {
 		if !valid.MatchString(name) || ns == "" {
@@ -210,6 +272,28 @@ func (h handler) resource(c *gin.Context) (any, error) {
 	}
 	if !json.Valid(b) {
 		return nil, errors.New("集群返回格式错误")
+	}
+	if kind == "secrets" {
+		// 仅返回白名单元数据，注解也可能包含完整 Secret。
+		var list struct {
+			Items []struct {
+				Metadata struct {
+					Name      string `json:"name"`
+					Namespace string `json:"namespace"`
+					Created   string `json:"creationTimestamp"`
+				}
+				Type string
+				Data map[string]json.RawMessage
+			}
+		}
+		if err := json.Unmarshal(b, &list); err != nil {
+			return nil, errors.New("Secret 列表解析失败")
+		}
+		items := make([]gin.H, 0, len(list.Items))
+		for _, s := range list.Items {
+			items = append(items, gin.H{"metadata": s.Metadata, "type": s.Type, "keyCount": len(s.Data)})
+		}
+		return gin.H{"items": items}, nil
 	}
 	return json.RawMessage(b), nil
 }
