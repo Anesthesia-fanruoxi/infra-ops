@@ -15,6 +15,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	esapi "infra-ops/api/tool/es"
+	k8sapi "infra-ops/api/tool/k8s"
 	sftpapi "infra-ops/api/tool/sftp"
 	icrypto "infra-ops/common/crypto"
 	"infra-ops/common/eventbus"
@@ -130,6 +131,9 @@ func main() {
 
 	// ES 数据视图异步同步：延迟 10s 先跑一次，此后每 4h 一轮
 	go esapi.NewViewSyncManager(cryptoSvc, repo.NewESRepo(), repo.NewESViewRepo(), settingsRepo).Run(context.Background())
+
+	// K8s 告警规则 AI 自动优化：对开启该功能的集群每小时分析一次规则与最近数据
+	go k8sapi.NewMonitorRuleAIScheduler(cryptoSvc, settingsRepo, repo.NewAuditRepo(bus)).Run(context.Background())
 
 	// ES 系统自带字段缓存：延迟 15s 探测一轮（错开上面的视图同步），此后每 24h 一轮。
 	// 生成 logstash 配置时读库即可 —— 不让一个纯本地的拼装动作去依赖集群在线

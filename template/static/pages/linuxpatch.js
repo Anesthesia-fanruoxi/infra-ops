@@ -6,7 +6,7 @@
 // 拉出计划表。升级执行走计划表头「执行修复」（v2）：确认框显式勾选后按块执行
 // dnf upgrade --advisory=…，收尾回传 dnf history 事务号供回退。
 window.LinuxPatchPage = {
-  props: ['page', 'versionData'],
+  props: ['page', 'versionData', 'pageActive'],
   template: `
 <div class="tool-page tool-page--linuxpatch">
   <section class="tool-intro">
@@ -120,12 +120,12 @@ window.LinuxPatchPage = {
           <span class="tool-list-title"><span class="title">修复计划表</span></span>
           <span class="header-extra">
             <el-button size="small" @click="copyAllFix">复制全部修复命令</el-button>
-            <el-tooltip placement="top" effect="dark"
+            <infra-tip placement="top" effect="dark"
               :content="'一键执行当前视图里 无需重启 且 无修复影响 的条目（跳过：需重启 ' + oneClickPlan.skipRestart + ' 条 · 影响业务 ' + oneClickPlan.skipImpact + ' 条，逐条处理）'">
               <span style="display:inline-block">
                 <el-button size="small" type="primary" :disabled="!oneClickPlan.advisories" @click="oneClickExec">一键修复</el-button>
               </span>
-            </el-tooltip>
+            </infra-tip>
           </span>
         </div>
         <div class="lp-stats" style="margin-bottom:10px">
@@ -162,14 +162,14 @@ window.LinuxPatchPage = {
             </el-table-column>
             <el-table-column label="CVE" min-width="150" align="center">
               <template #default="{row}">
-                <el-tooltip v-if="row.cves.length" placement="top" effect="dark" :show-after="100">
+                <infra-tip v-if="row.cves.length" placement="top" effect="dark" :show-after="100">
                   <template #content>
                     <div class="lp-tip-list">
                       <div v-for="c in row.cves" :key="c" class="lp-tip-line mono">{{c}}</div>
                     </div>
                   </template>
                   <span class="lp-count mono">{{row.cves[0]}}<template v-if="row.cves.length > 1"> +{{row.cves.length - 1}}</template></span>
-                </el-tooltip>
+                </infra-tip>
                 <span v-else class="faint">—</span>
               </template>
             </el-table-column>
@@ -178,29 +178,29 @@ window.LinuxPatchPage = {
             </el-table-column>
             <el-table-column label="涉及主机" width="110" align="center">
               <template #default="{row}">
-                <el-tooltip placement="top" effect="dark" :show-after="100">
+                <infra-tip placement="top" effect="dark" :show-after="100">
                   <template #content>
                     <div class="lp-tip-list">
                       <div v-for="h in row.hosts" :key="h.id" class="lp-tip-line mono">{{h.name}} · {{h.ip}}</div>
                     </div>
                   </template>
                   <span class="lp-count">{{row.hosts.length}} 台</span>
-                </el-tooltip>
+                </infra-tip>
               </template>
             </el-table-column>
             <el-table-column label="涉及软件包" min-width="130" align="center">
               <template #default="{row}">
-                <el-tooltip placement="top" effect="dark" :show-after="100">
+                <infra-tip placement="top" effect="dark" :show-after="100">
                   <template #content>
                     <div class="lp-tip-list">
                       <div v-for="p in row.packages" :key="p.name" class="lp-tip-line mono">{{p.name}}<template v-if="p.fixed"> · {{p.installed || '?'}} → {{p.fixed}}</template></div>
                     </div>
                   </template>
                   <span class="lp-count">{{row.packages.length}} 个</span>
-                </el-tooltip>
+                </infra-tip>
               </template>
             </el-table-column>
-            <el-table-column label="修复影响" min-width="230" show-overflow-tooltip>
+            <el-table-column label="修复影响" min-width="230" class-name="infra-overflow">
               <template #default="{row}">
                 <span v-if="row.impacts.length" style="color:#B45309">{{row.impacts.join('；')}}</span>
                 <span v-else class="faint">—</span>
@@ -212,7 +212,7 @@ window.LinuxPatchPage = {
             <el-table-column label="操作" fixed="right" width="110" align="center">
               <template #default="{row}">
                 <el-button size="small" text type="primary"
-                  :title="(row.kind === 'APT' ? '远程执行 apt-get -y install --only-upgrade ' : '远程执行 dnf upgrade --advisory=') + row.id"
+                  :data-infra-tip="(row.kind === 'APT' ? '远程执行 apt-get -y install --only-upgrade ' : '远程执行 dnf upgrade --advisory=') + row.id"
                   @click="openExec(row)">修复</el-button>
               </template>
             </el-table-column>
@@ -444,6 +444,7 @@ window.LinuxPatchPage = {
       return out
     }
   },
+  watch: { pageActive(active) { if (active) this.loadHosts() } },
   mounted() { this.loadHosts() },
   beforeUnmount() { this.stopPolling(); this.stopExecPolling() },
   methods: {
@@ -460,14 +461,14 @@ window.LinuxPatchPage = {
     isSupportedOS(os) {
       return /rhel|red hat|centos|rocky|alma|oracle|enterprise linux|debian|ubuntu|linuxmint|mint|pop!?_?os|kali/i.test(String(os || ''))
     },
-    async loadHosts() {
-      this.loadingHosts = true
-      try {
-        const r = await api.get('/hosts', { params: { all: 1 } })
-        if (r.code === 0) this.hosts = (r.data && r.data.list) || []
-      } catch (e) { /* 拦截器已提示 */ } finally { this.loadingHosts = false }
+    loadHosts() {
+      return queryList(this, '/hosts', { all: 1 }, rows => {
+        const byId = new Map(rows.map(h => [h.id, h]))
+        this.selected = this.selected.map(h => byId.get(h.id)).filter(Boolean)
+        this.hosts = rows
+      }, 'loadingHosts')
     },
-    onSelectionChange(rows) { this.selected = rows || [] },
+    onSelectionChange(rows) { this.selected = (rows || []).filter(h => this.hosts.some(current => current.id === h.id)) },
     // startScan 生成修复计划：已有扫描在跑则只重新打开抽屉看进度，不重复起任务
     async startScan() {
       const running = this.scanning || (this.task && this.task.phase === 'running')

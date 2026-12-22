@@ -41,32 +41,66 @@ func (rc *registryClient) catalogAll(ctx context.Context) ([]string, error) {
 
 func (rc *registryClient) tagsAll(ctx context.Context, name string) ([]string, error) {
 	var all []string
+	seen := make(map[string]bool)
 	last := ""
-	for i := 0; i < 20; i++ {
-		p := "/v2/" + name + "/tags/list?n=500"
+	for {
+		query := url.Values{"n": {"500"}}
 		if last != "" {
-			p += "&last=" + url.QueryEscape(last)
+			query.Set("last", last)
 		}
-		if _, body, err := rc.do(ctx, http.MethodGet, p, nil, nil); err != nil {
+		resp, body, err := rc.do(ctx, http.MethodGet, "/v2/"+name+"/tags/list?"+query.Encode(), nil, nil)
+		if err != nil {
 			return nil, err
-		} else {
-			var out struct {
-				Tags []string `json:"tags"`
-			}
-			if err := json.Unmarshal(body, &out); err != nil {
-				return nil, fmt.Errorf("解析标签列表失败: %w", err)
-			}
-			if len(out.Tags) == 0 {
-				break
-			}
-			all = append(all, out.Tags...)
-			last = out.Tags[len(out.Tags)-1]
-			if len(out.Tags) < 500 {
-				break
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("仓库返回 HTTP %d", resp.StatusCode)
+		}
+		var out struct {
+			Tags []string `json:"tags"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			return nil, fmt.Errorf("解析标签列表失败: %w", err)
+		}
+		if len(out.Tags) == 0 {
+			return all, nil
+		}
+		start := len(all)
+		for _, tag := range out.Tags {
+			if !seen[tag] {
+				all = append(all, tag)
+				seen[tag] = true
 			}
 		}
+		// Keep the configured endpoint even when the registry advertises an absolute next URL.
+		next := ""
+		for _, link := range resp.Header.Values("Link") {
+			if !strings.Contains(link, "rel=\"next\"") && !strings.Contains(link, "rel=next") {
+				continue
+			}
+			if _, rest, ok := strings.Cut(link, "<"); ok {
+				raw, _, _ := strings.Cut(rest, ">")
+				if u, e := url.Parse(raw); e == nil {
+					next = u.Query().Get("last")
+				}
+			}
+		}
+		if next == "" && len(out.Tags) < 500 {
+			return all, nil
+		}
+		if start == len(all) {
+			if next != "" {
+				return nil, fmt.Errorf("标签分页未前进")
+			}
+			return all, nil
+		}
+		if next == "" {
+			next = out.Tags[len(out.Tags)-1]
+		}
+		if last == next {
+			return nil, fmt.Errorf("标签分页游标重复")
+		}
+		last = next
 	}
-	return all, nil
 }
 
 var manifestAccept = []string{

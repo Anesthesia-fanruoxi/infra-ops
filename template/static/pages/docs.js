@@ -52,13 +52,13 @@ window.DocsPage = {
     <!-- 文档标签条：打开/新建都追加标签，脏标签带圆点 -->
     <div class="doc-tabs" v-if="tabs.length">
       <div v-for="t in tabs" :key="t.id" class="doc-tab"
-        :class="{ active: t.id === activeId, dirty: t.dirty }" :title="t.path || t.doc.name"
+        :class="{ active: t.id === activeId, dirty: t.dirty }" :data-infra-tip="t.path || t.doc.name"
         @click="switchTab(t.id)">
         <span class="doc-tab-name">{{ t.doc.name }}</span>
-        <span v-if="t.dirty" class="doc-tab-dot" title="有未保存的改动"></span>
-        <el-icon class="doc-tab-close" title="关闭文档" @click.stop="closeTab(t)"><Close /></el-icon>
+        <span v-if="t.dirty" class="doc-tab-dot" data-infra-tip="有未保存的改动"></span>
+        <el-icon class="doc-tab-close" data-infra-tip="关闭文档" @click.stop="closeTab(t)"><Close /></el-icon>
       </div>
-      <button class="doc-tab-add" title="新建文档（Ctrl+N）" @click="newDoc">+</button>
+      <button class="doc-tab-add" data-infra-tip="新建文档（Ctrl+N）" @click="newDoc">+</button>
     </div>
 
     <div id="docs-drop" data-file-drop-target class="doc-body" :class="{ 'has-chat': chatOpen && isText }">
@@ -66,7 +66,7 @@ window.DocsPage = {
         <!-- 选中左侧正文后浮在选区左侧：把「文件 + 行号 + 选中内容」引用进 AI 对话 -->
         <button v-if="selectionQuote && isText && quoteBtnPos" class="doc-quote-btn"
           :style="{ left: quoteBtnPos.x + 'px', top: quoteBtnPos.y + 'px' }"
-          :title="'引用 ' + selectionQuote.label.slice(1) + ' 到 AI 对话'"
+          :data-infra-tip="'引用 ' + selectionQuote.label.slice(1) + ' 到 AI 对话'"
           @mousedown.prevent @click="quoteSelection">引用</button>
         <div v-if="!doc" class="doc-empty">
           <div class="doc-empty-mark">DOC</div>
@@ -144,7 +144,7 @@ window.DocsPage = {
       </template>
       <template v-else-if="doc && doc.kind === 'text'">
         <span class="doc-meta">{{ doc.name }} · {{ sizeText(doc.size) }}</span>
-        <span class="doc-type-badge" title="按文件后缀识别">{{ typeLabel }}</span>
+        <span class="doc-type-badge" data-infra-tip="按文件后缀识别">{{ typeLabel }}</span>
       </template>
       <span v-else-if="doc" class="doc-meta">{{ doc.name }} · {{ sizeText(doc.size) }}</span>
       <span v-if="dirty" class="doc-dirty">有未保存的改动（草稿已自动保留）</span>

@@ -56,7 +56,7 @@ window.ContainerScanPage = {
       <div class="header-extra">
         <!-- 库时间必须露出来：漏洞结论只在「这个时间点」成立，过期了要能看见 -->
         <span v-if="engine.ready && engine.db_updated_at" class="cscan-db-hint"
-          :title="'漏洞库构建时间，结论以此为基准'">漏洞库 {{ engine.db_updated_at }}</span>
+          :data-infra-tip="'漏洞库构建时间，结论以此为基准'">漏洞库 {{ engine.db_updated_at }}</span>
         <el-select v-model="registryId" size="small" placeholder="仓库连接" style="width:150px"
           :disabled="scanning" @change="onRegistry">
           <el-option v-for="r in registries" :key="r.id" :value="r.id" :label="r.name" />
@@ -85,7 +85,7 @@ window.ContainerScanPage = {
             :class="{ active: current && current.id === h.id }" @click="selectScan(h)">
             <div class="cscan-hist-top mono">
               {{ h.repo }}<span class="faint">:{{ h.tag }}</span>
-              <span v-if="h.ai_ready" class="cscan-hist-ai" title="已有 AI 分析报告">AI</span>
+              <span v-if="h.ai_ready" class="cscan-hist-ai" data-infra-tip="已有 AI 分析报告">AI</span>
             </div>
             <div class="cscan-hist-meta">
               <span class="cscan-hist-time">{{ (h.created_at || '').slice(5, 16) }}</span>

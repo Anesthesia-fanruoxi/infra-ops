@@ -162,6 +162,7 @@
       this.step = 1
     },
     async openInstance(it) {
+      this.loadHosts()
       this.instDrawerVisible = true
       this.instDetail = it
       this.instRuns = []

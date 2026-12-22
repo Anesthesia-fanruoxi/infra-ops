@@ -26,6 +26,10 @@
   <script src="../template/static/vendor/element-plus.min.js"></script>
   <script src="../template/static/vendor/element-plus-icons-vue.min.js"></script>
   <script src="../template/static/vendor/element-plus-zh-cn.min.js"></script>
+  <script src="../template/static/pages/host-terminal.js"></script>
+  <script src="../template/static/query-list.js"></script>
+  <script src="../template/static/host-list.js"></script>
+  <script src="../template/static/pages/credentials.js"></script>
   <script src="../template/static/pages/hosts.js"></script>
 
   <script>
@@ -45,79 +49,113 @@ const TAGS = [
   { name: 'web', count: 2 }, { name: 'prod', count: 2 }, { name: 'db', count: 1 }
 ]
 
-// 主机列表走 SSE（/api/sse/hosts），不是普通 GET —— 必须 mock EventSource
-const CALLS = []
-window.EventSource = function (url) {
-  CALLS.push(decodeURIComponent(url))
-  const handlers = {}
-  this.addEventListener = function (name, fn) { handlers[name] = fn }
-  this.close = function () {}
-  setTimeout(function () {
-    if (handlers['hosts']) {
-      handlers['hosts']({ data: JSON.stringify({ list: HOSTS, total: HOSTS.length }) })
-    }
-  }, 60)
-}
-
+const ElMessage = ElementPlus.ElMessage
+const credentials = [{ id: 1, name: 'demo' }]
+const calls = []
+window.EventSource = class { addEventListener() {} close() {} }
 window.api = {
-  get(url) {
-    if (url === '/hosts/tags') return Promise.resolve({ code: 0, data: { list: TAGS } })
-    return Promise.resolve({ code: 0, data: {} })
+  async get(url, {params} = {}) {
+    calls.push([url, params])
+    const list = { '/hosts': HOSTS, '/hosts/tags': TAGS, '/credentials': credentials }[url] || []
+    return { code: 0, data: { list: structuredClone(list), total: list.length } }
   },
-  post() { return Promise.resolve({ code: 0, data: {} }) },
-  put() { return Promise.resolve({ code: 0, data: {} }) }
+  async post(url, data) {
+    if (url === '/credentials') {
+      if (data.name === 'duplicate') return { code: 1, message: '重复' }
+      credentials.unshift({ id: 2, name: data.name })
+    }
+    if (url === '/hosts/batch' || url === '/hosts') {
+      HOSTS.push({ ...HOSTS[0], id: HOSTS.length+1, name: 'new', ip: data.ips || data.ip })
+      TAGS[0].count++
+      return { code: 0, data: { created: 1, total: 1, skipped: 0, id: HOSTS.length } }
+    }
+    return { code: 0, data: {} }
+  },
+  async put(url, form) {
+    HOSTS[0].name = 'renamed'
+    HOSTS[0].info_json = '{"hostname":"old"}'
+    HOSTS[0].tags = JSON.stringify(form.tags)
+    return { code: 0 }
+  },
+  async delete() {
+    HOSTS.pop()
+    TAGS[0].count--
+    return { code: 0 }
+  }
 }
-
 const app = Vue.createApp({
-  template: '<div class="content"><div class="page-fade"><hosts-page ref="page" /></div></div>',
-  components: { 'hosts-page': window.HostsPage },
-  mounted() { setTimeout(() => { window.__page = this.$refs.page }, 400) }
+  data: () => ({ active: true }),
+  template: '<div class="content"><div class="page-fade"><hosts-page ref="page" :page-active="active" /><credentials-page v-show="!active" ref="creds" /></div></div>',
+  components: { 'hosts-page': window.HostsPage, 'credentials-page': window.CredentialsPage }
 })
 app.use(ElementPlus)
-app.mount('#app')
-
-setTimeout(() => {
-  const p = window.__page
-  const fails = []
-  if (!p) { fails.push('页面没挂载') }
-  else {
-    // 1) 标签枚举已加载，筛选是多选下拉
-    if (!p.tagOptions.length) fails.push('tagOptions 空（/hosts/tags 没加载）')
-    if (!document.querySelector('.hosts-tag-filter')) fails.push('筛选下拉没渲染')
-
-    // 2) 多标签解析：新数据用 tags，老数据回落 tag
-    const a = p.hostTags(HOSTS[0])
-    const b = p.hostTags(HOSTS[2])
-    if (a.length !== 2 || a[0] !== 'web' || a[1] !== 'prod') fails.push('多标签解析错：' + JSON.stringify(a))
-    if (b.length !== 1 || b[0] !== 'web') fails.push('老数据回落错：' + JSON.stringify(b))
-
-    // 3) 表格首行应渲染 2 个徽标
-    const firstRowBadges = document.querySelectorAll('.hosts-table tbody tr:first-child .tag-badge')
-    if (firstRowBadges.length !== 2) fails.push('首行徽标数 ' + firstRowBadges.length + '（期望 2）')
-
-    // 4) 编辑表单：标签是多选且已回填
-    p.openForm(HOSTS[0])
-    setTimeout(() => {
-      if (!Array.isArray(p.form.tags) || p.form.tags.length !== 2) {
-        fails.push('表单 tags 没回填：' + JSON.stringify(p.form.tags))
-      }
-      p.dialog = false
-
-      // 5) 多选筛选：SSE 请求地址应带 tag=web,db
-      p.filter.tags = ['web', 'db']
-      setTimeout(() => {
-        const last = CALLS[CALLS.length - 1] || ''
-        if (last.indexOf('tag=web,db') < 0) fails.push('筛选请求应带 tag=web,db，实际 ' + JSON.stringify(last))
-        document.getElementById('out').textContent =
-          'viewport=' + window.innerWidth + 'x' + window.innerHeight +
-          '  options=' + p.tagOptions.length + '  calls=' + JSON.stringify(CALLS.slice(-2)) + '\n' +
-          (fails.length ? 'FAIL：' + fails.join('；') : 'PASS：标签枚举多选符合预期')
-      }, 500)
-    }, 300)
-    return
-  }
-  document.getElementById('out').textContent = 'FAIL：' + fails.join('；')
-}, 1800)
+app.config.globalProperties.$message = ElMessage
+app.config.globalProperties.$confirm = () => Promise.resolve()
+const root = app.mount('#app')
+const tick = () => new Promise(resolve => setTimeout(resolve, 80))
+const check = (ok, msg) => { if (!ok) throw Error(msg) }
+async function run() {
+  const p = root.$refs.page
+  const c = root.$refs.creds
+  await tick()
+  check(p.tagOptions.length === 3 && document.querySelector('.hosts-tag-filter'), '标签未加载')
+  check(p.hostTags(HOSTS[0]).length === 2 && p.hostTags(HOSTS[2])[0] === 'web', '标签解析')
+  check(document.querySelectorAll('.host-card:first-child .tag-badge').length === 2, '卡片标签')
+  p.openForm(HOSTS[0])
+  await tick()
+  check(p.form.tags.length === 2 && p.creds.length === 1, '编辑回填')
+  await p.save()
+  await tick()
+  check(p.list.some(h => p.displayName(h) === 'renamed'), '旧巡检信息覆盖改名')
+  p.filter.tags = ['web', 'db']
+  check(p.list.length === 3, '多标签筛选')
+  p.filter.tags = ['web']
+  await tick()
+  check(p.list.length === 2, '单标签筛选')
+  p.openBatch()
+  await tick()
+  Object.assign(p.batchForm, { credential_id: 1, ips: '10.0.0.4', tags: ['web'] })
+  await p.batchSubmit()
+  await tick()
+  check(p.result.show && p.list.length === 3 && p.tagOptions[0].count === 3, '批量新增后未立即刷新')
+  check(document.querySelector('.hosts-tag-filter').textContent.includes('web（3）'), '选中标签计数仍是旧值')
+  p.result.show = false
+  p.openForm(null)
+  await tick()
+  Object.assign(p.form, { credential_id: 1, ip: '10.0.0.5', tags: ['web'] })
+  await p.save()
+  check(calls.some(([url]) => url === '/hosts') && p.dialog === false, '新增后未自动关闭')
+  check(p.list.length === 4 && p.tagOptions[0].count === 4, '单台新增')
+  await p.delHost(HOSTS.at(-1))
+  check(p.list.length === 3 && p.tagOptions[0].count === 3, '删除主机')
+  root.active = false
+  await tick()
+  c.pg = 2
+  c.dialog = true
+  c.form = { name: 'duplicate', type: 'password', secret: 'fixture' }
+  await c.save()
+  check(c.dialog && c.pg === 2, '保存失败不应关闭表单')
+  c.form.name = 'new'
+  await c.save()
+  check(c.pg === 1 && c.list[0].name === 'new', '凭据新增未回首页')
+  HOSTS[0].name = 'after-switch'
+  root.active = true
+  await tick()
+  check(p.list.some(h => h.name === 'after-switch'), '切回时未刷新')
+  p.onCredDropdown(true)
+  await tick()
+  check(p.creds[0].name === 'new', '下拉凭据没有刷新')
+  const pending = []
+  api.get = () => new Promise(resolve => pending.push(resolve))
+  const first = p.loadCreds(), second = p.loadCreds()
+  pending[1]({ code: 0, data: { list: [{ id: 7 }] } })
+  await second
+  pending[0]({ code: 0, data: { list: [{ id: 8 }] } })
+  await first
+  check(p.creds[0].id === 7 && !p.credLoading, '旧请求覆盖')
+  document.getElementById('out').textContent = 'PASS hosts and credentials'
+}
+run().catch(e => { document.getElementById('out').textContent = 'FAIL ' + e.message })
   </script>
 </body>
 </html>

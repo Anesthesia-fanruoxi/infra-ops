@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/gin-gonic/gin"
 	"io"
+	"strings"
 )
 
 func (h handler) logStream(c *gin.Context) {
@@ -33,6 +34,9 @@ func (h handler) logStream(c *gin.Context) {
 		return
 	}
 	path := "/api/v1/namespaces/" + ns + "/pods/" + name + "/log?follow=true&tailLines=" + tail + "&container=" + container
+	if c.Query("previous") == "true" {
+		path = strings.Replace(path, "follow=true", "follow=false&previous=true", 1)
+	}
 	stream, err := v.open(c.Request.Context(), path, "")
 	if err != nil {
 		send("fault", err.Error())

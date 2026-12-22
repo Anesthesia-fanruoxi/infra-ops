@@ -53,7 +53,7 @@ window.NacosPage = {
             <template #default="{row}"><span class="mono" style="font-size:12.5px">{{row.namespace || 'public'}}</span></template>
           </el-table-column>
           <el-table-column label="备注" min-width="120">
-            <template #default="{row}"><span :title="row.remark" style="color:#6B7280">{{row.remark || '-'}}</span></template>
+            <template #default="{row}"><span :data-infra-value="row.remark" style="color:#6B7280">{{row.remark || '-'}}</span></template>
           </el-table-column>
           <el-table-column label="更新时间" width="158">
             <template #default="{row}"><span class="mono" style="font-size:12.5px;color:#6B7280">{{row.updated_at||'-'}}</span></template>

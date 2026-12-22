@@ -1,5 +1,5 @@
 window.OverviewPage = {
-  props: ['page', 'versionData'],
+  props: ['page', 'versionData', 'pageActive'],
   template: `
 <div class="overview-page">
   <section class="overview-hero">
@@ -78,7 +78,7 @@ window.OverviewPage = {
       <div v-if="recentAudits.length" class="audit-timeline">
         <div v-for="a in recentAudits" :key="a.id" class="audit-item">
           <div class="audit-marker"><span></span></div>
-          <div class="audit-content"><div class="audit-topline"><span class="audit-topline-main"><span class="action-badge" :class="actionClass(a)">{{methodOf(a.action)}}</span><span class="audit-path" :title="a.action">{{pathOf(a.action)}}</span></span><span class="mono audit-time">{{formatTime(a.created_at)}}</span></div><div class="audit-detail" :class="{'audit-detail--fail': isFail(a)}">{{auditDetail(a)}}</div></div>
+          <div class="audit-content"><div class="audit-topline"><span class="audit-topline-main"><span class="action-badge" :class="actionClass(a)">{{methodOf(a.action)}}</span><span class="audit-path" :data-infra-value="a.action">{{pathOf(a.action)}}</span></span><span class="mono audit-time">{{formatTime(a.created_at)}}</span></div><div class="audit-detail" :class="{'audit-detail--fail': isFail(a)}">{{auditDetail(a)}}</div></div>
         </div>
       </div>
       <div v-else class="empty-state overview-empty"><span class="empty-icon">✓</span><strong>暂无操作记录</strong><span>系统产生操作后会实时出现在这里</span></div>
@@ -103,6 +103,7 @@ window.OverviewPage = {
     }
   },
   mounted() { this.connectSSE() },
+  watch: { pageActive(active) { if (active) this.connectSSE() } },
   beforeUnmount() { if (this.eventSource) this.eventSource.close() },
   methods: {
     parseEvent(event) {

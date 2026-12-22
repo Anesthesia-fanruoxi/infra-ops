@@ -25,7 +25,7 @@ window.EsKqlBar = {
     <span class="es-time-sep">→</span>
     <el-date-picker v-model="endInner" type="datetime" format="YYYY-MM-DD HH:mm:ss"
       value-format="YYYY-MM-DD HH:mm:ss" placeholder="结束（不含）" style="width:180px" />
-    <span class="es-time-notinc" title="区间为下半开 [起始, 结束)：结束时刻本身不计入">结束「不含」</span>
+    <span class="es-time-notinc" data-infra-tip="区间为下半开 [起始, 结束)：结束时刻本身不计入">结束「不含」</span>
     <el-button-group class="es-presets">
       <el-button size="small" @click="preset(15)">近 15 分</el-button>
       <el-button size="small" @click="preset(60)">近 1 时</el-button>

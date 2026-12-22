@@ -33,7 +33,7 @@ window.ContainerScanDetail = {
         <div class="cscan-meta">
           <span v-if="scan.os_family">{{ scan.os_family }} {{ scan.os_version }}</span>
           <span v-if="scan.platform">{{ scan.platform }}</span>
-          <span v-if="scan.digest" class="mono" :title="scan.digest">{{ shortDigest(scan.digest) }}</span>
+          <span v-if="scan.digest" class="mono" :data-infra-value="scan.digest">{{ shortDigest(scan.digest) }}</span>
           <span v-if="ecos.length">生态 {{ ecos.join(' / ') }}</span>
           <span>{{ scan.duration_ms ? fmtDuration(scan.duration_ms) : '—' }}</span>
           <span v-if="scan.db_updated_at">漏洞库 {{ scan.db_updated_at }}</span>
@@ -96,7 +96,7 @@ window.ContainerScanDetail = {
         </el-table-column>
         <!-- 包名下面挂生态与依赖关系：加一列会把五列挤成横向滚动，
              而这两项恰恰决定「这个漏洞该不该我先修」 -->
-        <el-table-column label="包" min-width="170" show-overflow-tooltip>
+        <el-table-column label="包" min-width="170" class-name="infra-overflow">
           <template #default="{row}">
             <div class="cscan-pkg">
               <span class="mono">{{ row.pkg_name }}</span>
@@ -118,7 +118,7 @@ window.ContainerScanDetail = {
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="说明" min-width="200" show-overflow-tooltip v-if="wide">
+        <el-table-column label="说明" min-width="200" class-name="infra-overflow" v-if="wide">
           <template #default="{row}"><span>{{ row.title || '—' }}</span></template>
         </el-table-column>
       </el-table>

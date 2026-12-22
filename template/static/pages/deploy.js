@@ -1,5 +1,5 @@
 window.DeployPage = {
-  props: ['page', 'versionData'],
+  props: ['page', 'versionData', 'pageActive'],
   template: `
 <div class="deploy-page">
   <section class="deploy-hero">
@@ -45,8 +45,8 @@ window.DeployPage = {
       <div class="deploy-tpl-grid">
         <button type="button" v-for="t in filteredTemplates" :key="t.id" class="deploy-tpl-card" :class="{'deploy-tpl-card--sel': selectedTemplateId===t.id}" @click="selectTemplate(t)">
           <div class="deploy-tpl-card-head">
-            <strong class="deploy-tpl-card-name" :title="t.name">{{t.name}}</strong>
-            <span v-if="t.target==='k8s'" class="tpl-badge k8s" title="在 K8s 控制面生成清单并 apply">K8s</span>
+            <strong class="deploy-tpl-card-name" :data-infra-value="t.name">{{t.name}}</strong>
+            <span v-if="t.target==='k8s'" class="tpl-badge k8s" data-infra-tip="在 K8s 控制面生成清单并 apply">K8s</span>
             <span class="tpl-badge cat">{{t.category || '未分类'}}</span>
           </div>
           <div class="deploy-tpl-card-desc">{{t.description || '暂无描述'}}</div>
@@ -152,7 +152,7 @@ window.DeployPage = {
             </div>
             <div class="deploy-host-var-fields">
               <div class="deploy-host-var-field" v-for="v in visibleVars(h.id)" :key="v.name">
-                <label :title="v.name">{{v.label || v.name}}<b v-if="v.required">*</b></label>
+                <label :data-infra-tip="v.name">{{v.label || v.name}}<b v-if="v.required">*</b></label>
                 <!-- 平台 MySQL 连接（type=mysql）：统一组件只选连接 ID，地址/端口/账号/密码
                      由后端在渲染期按连接展开，前端不落任何派生值。 -->
                 <mysql-conn-select v-if="v.type==='mysql'" :model-value="hostMySQLPick(h)" :conns="mysqlConns" :loading="mysqlConnsLoading" @change="val => onHostMySQLPick(h, v, val)" />
@@ -276,21 +276,19 @@ window.DeployPage = {
     return {
       step: 1, templates: [], tplLoading: false, tplLoaded: false, selectedTemplateId: null, selectedTemplate: null,
       tplCat: '全部', tplFilter: '', tplTarget: 'host',
-      hosts: [], hostsLoading: false, hostsLoaded: false, selectedHostIds: new Set(), hostFilter: '', hostTagFilter: [], hostSort: { field: 'name', order: 'asc' },
+      hosts: [], hostsLoading: false, selectedHostIds: new Set(), hostFilter: '', hostTagFilter: [], hostSort: { field: 'name', order: 'asc' },
       hostParams: {}, // 逐主机变量覆盖 host_id -> {name: value}；留空字段=继承模板默认
       taskConfigs: {}, // 任务级自定义配置 config_key -> 内容（留空=用脚本默认）
       hostConfigs: {}, // 主机级自定义配置覆盖 host_id -> {key: content}
       deploying: false,
       wizardVisible: false,
       // 平台 MySQL 连接候选（变量 type=mysql 消费）：部署需要 MySQL 的模板时按需加载
-      mysqlConns: [], mysqlConnsLoading: false, mysqlConnsLoaded: false,
+      mysqlConns: [], mysqlConnsLoading: false,
       // 模板声明的离线资产：平台本地有就部署时分发到目标机，缺失时目标机现场下载兜底
       assetCheck: [], assetCheckBusy: false, assetPending: null,
       tasks: [], tasksLoading: false,
       // 失败记录重新运行：rerunFrom=源任务 ID（>0 表示当前向导是回填态）
       rerunFrom: 0, rerunMissing: 0, rerunPickFailed: false, rerunLoading: false,
-      // hostsAll=true 表示主机列表是按重跑需要拉的「全量（含离线）」，关闭向导后要退回在线列表
-      hostsAll: false,
       // 执行记录抽屉
       drawerVisible: false, recordMeta: null, recordHosts: [], recordLogs: [], logFilter: '',
       sseLog: null, setupSse: null, logAutoScroll: true
@@ -389,12 +387,16 @@ window.DeployPage = {
   mounted() { this.loadTasks(); this.connectSetup() },
   beforeUnmount() { this.closeDrawer(); this.closeSetup() },
   watch: {
+    pageActive(active) {
+      if (!active || !this.wizardVisible) return
+      this.loadHosts()
+      if (this.step === 3 && this.tplMySQLVar) this.loadMySQLConns()
+    },
     // 进入第三步时补拉主机列表与 MySQL 连接候选（直接点步骤条 / 重跑回填都会走到这里）。
-    // loadMySQLConns 自带 loading/loaded 幂等判断，重复进入不会重复请求。
     step(v) {
       if (v !== 3) return
-      this.loadHosts(true)
-      if (this.tplMySQLVar && !this.mysqlConnsLoaded) this.loadMySQLConns()
+      this.loadHosts()
+      if (this.tplMySQLVar) this.loadMySQLConns()
     }
   },
   methods: {
@@ -436,16 +438,9 @@ window.DeployPage = {
     },
     // force=true：每次进向导都重新拉一次。主机是在别的页面新增的，缓存一份会漏掉
     // 「刚建完主机切过来」的情况（用户明确要求每次进入都取）。
-    async loadHosts(force) {
-      if (this.hostsLoading) return
-      if (this.hostsLoaded && !force) return
-      this.hostsLoading = true
-      try {
-        // 不再按 status=online 过滤：刚新增的主机是「未验证」，被过滤掉就等于「没拉到」。
-        // 全量返回，离线主机在列表里置灰不可选（见 selectableHosts）
-        const r = await api.get('/hosts', { params: { all: 1 } })
-        if (r.code === 0) { this.hosts = r.data?.list || []; this.hostsLoaded = true }
-      } catch (e) { /* */ } finally { this.hostsLoading = false }
+    loadHosts() {
+      // 新建与重跑都需要全量主机，是否可选由 selectableHosts 判断。
+      return queryList(this, '/hosts', { all: 1 }, rows => { this.hosts = rows }, 'hostsLoading')
     },
     async loadTasks() {
       this.tasksLoading = true
@@ -455,15 +450,6 @@ window.DeployPage = {
        重跑不覆盖原记录，仍走 /deploy/run 新建一条执行记录：
        原任务的失败现场与日志保留，重跑结果独立可回溯。 */
     canRerun(row) { return !!row && (row.status === 'failed' || row.status === 'partial') },
-    // 重跑要带回原任务里的全部主机，包括此刻离线/未验证的（普通新建只看在线主机）
-    async loadRerunHosts() {
-      this.hostsLoading = true
-      try {
-        // 重跑要带回「此刻离线/未验证」的主机，所以不带 status 过滤，取全量
-        const r = await api.get('/hosts', { params: { all: 1 } })
-        if (r.code === 0) { this.hosts = r.data?.list || []; this.hostsLoaded = true; this.hostsAll = true }
-      } catch (e) { /* 拉取失败就沿用现有列表，缺失主机会在提示里说明 */ } finally { this.hostsLoading = false }
-    },
     async openRerun(row) {
       if (!row || !row.id || this.rerunLoading || this.deploying) return
       this.rerunLoading = true
@@ -474,7 +460,7 @@ window.DeployPage = {
         await this.loadTemplates()
         const tpl = this.templates.find(t => t.id === d.template_id)
         if (!tpl) { ElMessage.error('原模板已被删除，无法重新运行'); return }
-        await this.loadRerunHosts()
+        await this.loadHosts()
 
         // 原任务主机按台账现状过滤：已删除的主机无凭据可用，只能计数提示
         const known = new Set(this.hosts.map(h => h.id))
@@ -517,7 +503,6 @@ window.DeployPage = {
         this.hostTagFilter = []
         // 连接列表可能已变化（原任务引用的连接被改过/删过），重跑前重新拉一次
         this.mysqlConns = []
-        this.mysqlConnsLoaded = false
         this.rerunFrom = d.task_id || row.id
         this.rerunMissing = missing
         this.rerunPickFailed = failedIds.length > 0
@@ -544,13 +529,8 @@ window.DeployPage = {
     },
     /* ===== 逐主机变量 ===== */
     // —— 平台 MySQL 连接（变量 type=mysql）——
-    async loadMySQLConns() {
-      if (this.mysqlConnsLoading || this.mysqlConnsLoaded) return
-      this.mysqlConnsLoading = true
-      try {
-        const r = await api.get('/mysql', { params: { all: 1 } })
-        if (r.code === 0) { this.mysqlConns = r.data?.list || []; this.mysqlConnsLoaded = true }
-      } catch (e) { /* 接口不可用时退回手动填写 */ } finally { this.mysqlConnsLoading = false }
+    loadMySQLConns() {
+      return queryList(this, '/mysql', { all: 1 }, rows => { this.mysqlConns = rows }, 'mysqlConnsLoading')
     },
     hostMySQLPick(h) {
       const v = this.tplMySQLVar
@@ -722,10 +702,7 @@ window.DeployPage = {
       } catch (e) { ElMessage.error('下载失败') } finally { this.assetCheckBusy = false }
     },
     goStep(n) {
-      if (n >= 2) this.loadHosts(true) // 主机列表：每次进向导都重新取（不是懒加载）
-      // MySQL 连接候选只在需要时取；务必独立成行——之前和上一句挤在一行，被行注释吞掉，
-      // 表现为「MySQL 连接」下拉里只剩「手动填写地址」，平台已存的连接一个都不出现。
-      if (n >= 3 && this.tplMySQLVar) this.loadMySQLConns()
+      if (n === 2) this.loadHosts() // 主机列表：每次进向导都重新取（不是懒加载）
       if (n >= 3 && this.tplAssets.length) this.checkAssets() // 资产就绪状态同样进第 3 步再查
       this.step = n
     },
@@ -744,8 +721,6 @@ window.DeployPage = {
       this.hostFilter = ''
       this.hostTagFilter = []
       this.rerunFrom = 0; this.rerunMissing = 0; this.rerunPickFailed = false
-      // 重跑为了带回离线主机拉的是全量列表；关闭后退回「仅在线」口径，新建任务不受影响
-      if (this.hostsAll) { this.hostsAll = false; this.hosts = []; this.hostsLoaded = false }
     },
     /* ===== 部署（新建任务 → 新执行记录） ===== */
     async confirmDeploy() {

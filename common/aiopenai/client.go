@@ -68,7 +68,12 @@ func New(cfg Config) *Client {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = defaultTimeout
 	}
-	return &Client{cfg: cfg, hc: &http.Client{Timeout: cfg.Timeout}, shc: &http.Client{}}
+	tr := newHTTPTransport()
+	return &Client{
+		cfg: cfg,
+		hc:  &http.Client{Timeout: cfg.Timeout, Transport: tr},
+		shc: &http.Client{Transport: tr},
+	}
 }
 
 // base 归一化出 API 根地址：去尾斜杠、剥离已带的具体端点。

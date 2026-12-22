@@ -1,9 +1,12 @@
 package host
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"strings"
+
+	"golang.org/x/crypto/ssh"
 
 	"infra-ops/common/resp"
 	"infra-ops/common/sshx"
@@ -12,6 +15,20 @@ import (
 
 // testConnection 执行 SSH 连接测试与信息采集，返回结果和错误码。
 func (h *Handler) testConnection(host *model.Host) (*sshx.CollectResult, int) {
+	client, code := h.dialHost(context.Background(), host)
+	if code != 0 {
+		return nil, code
+	}
+	defer client.Close()
+	result, err := sshx.Collect(client)
+	if err != nil {
+		log.Printf("ssh collect %s:%d: %v", host.IP, host.Port, err)
+		return nil, resp.CodeSSHCollectFail
+	}
+	return result, 0
+}
+
+func (h *Handler) dialHost(ctx context.Context, host *model.Host) (*ssh.Client, int) {
 	cred, err := h.credRepo.GetByID(host.CredentialID)
 	if err != nil || cred == nil {
 		return nil, resp.CodeSSHConnFail
@@ -36,19 +53,12 @@ func (h *Handler) testConnection(host *model.Host) (*sshx.CollectResult, int) {
 		dialCfg.Password = string(secret)
 	}
 
-	client, err := h.sshC.Dial(dialCfg)
+	client, err := h.sshC.DialContext(ctx, dialCfg)
 	if err != nil {
 		log.Printf("ssh dial %s: %v", addr, err)
 		return nil, classifySSHCode(err)
 	}
-	defer client.Close()
-
-	result, err := sshx.Collect(client)
-	if err != nil {
-		log.Printf("ssh collect %s: %v", addr, err)
-		return nil, resp.CodeSSHCollectFail
-	}
-	return result, 0
+	return client, 0
 }
 
 // classifySSHCode 根据 SSH 错误返回对应错误码。

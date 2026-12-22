@@ -25,7 +25,7 @@ var escapeHtml = window.escapeHtmlText
 var renderMd = window.renderMarkdown
 
 window.HostsecPage = {
-  props: ['page', 'versionData'],
+  props: ['page', 'versionData', 'pageActive'],
   template: `
 <div class="tool-page tool-page--hostsec">
   <section class="tool-intro">
@@ -62,8 +62,8 @@ window.HostsecPage = {
     </div>
     <div class="hs-host-wrap">
       <el-table :data="filteredHosts" size="small" class="hosts-table" height="100%" v-loading="loadingHosts"
-        @selection-change="onSelectionChange">
-        <el-table-column type="selection" width="42" />
+        @selection-change="onSelectionChange" row-key="id">
+        <el-table-column type="selection" width="42" reserve-selection />
         <el-table-column label="主机" min-width="180">
           <template #default="{row}"><span style="font-weight:600">{{hostLabel(row)}}</span>
             <span class="mono" style="font-size:12px;color:#9CA3AF;margin-left:8px">{{row.ip}}</span></template>
@@ -85,7 +85,7 @@ window.HostsecPage = {
               <span class="hs-latest-at mono">{{rowState[row.id].at}}</span>
             </template>
             <span v-else-if="rowState[row.id]" class="hs-latest-run">{{rowStatusText(row)}}</span>
-            <div v-else-if="latestMap[row.id]" class="hs-latest-cell" title="点击查看采集结果" @click="openLatestReport(row)">
+            <div v-else-if="latestMap[row.id]" class="hs-latest-cell" data-infra-tip="点击查看采集结果" @click="openLatestReport(row)">
               <span v-if="latestMap[row.id].danger" class="hs-count danger">{{latestMap[row.id].danger}} danger</span>
               <span v-if="latestMap[row.id].warn" class="hs-count warn">{{latestMap[row.id].warn}} warn</span>
               <span v-if="!latestMap[row.id].danger && !latestMap[row.id].warn" class="action-badge other">未见异常</span>
@@ -173,13 +173,13 @@ window.HostsecPage = {
           <el-table-column label="名称 / 触发条件" min-width="180">
             <template #default="{row}"><span class="mono" style="font-size:12px">{{ row.name }}</span></template>
           </el-table-column>
-          <el-table-column label="执行的命令 / 脚本" min-width="300" show-overflow-tooltip>
+          <el-table-column label="执行的命令 / 脚本" min-width="300" class-name="infra-overflow">
             <template #default="{row}"><span class="mono" style="font-size:12px">{{ row.target || '-' }}</span></template>
           </el-table-column>
           <el-table-column label="用户" width="78">
             <template #default="{row}"><span class="mono" style="font-size:12px">{{ row.user || '-' }}</span></template>
           </el-table-column>
-          <el-table-column label="说明" min-width="220" show-overflow-tooltip>
+          <el-table-column label="说明" min-width="220" class-name="infra-overflow">
             <template #default="{row}"><span style="font-size:12px;color:var(--text-sub)">{{ row.note || '-' }}</span></template>
           </el-table-column>
         </el-table>
@@ -210,7 +210,7 @@ window.HostsecPage = {
       <!-- 已生效的补充背景要显示出来：否则「同一份报告两次结论不同」无法解释 -->
       <div class="hs-ai-note" v-if="currentNote">
         <span class="hs-ai-note-label">已附加背景</span>
-        <span class="hs-ai-note-text" :title="currentNote">{{ currentNote }}</span>
+        <span class="hs-ai-note-text" :data-infra-value="currentNote">{{ currentNote }}</span>
       </div>
       <!-- v-html 渲染 renderMd 的结果：模型输出的是 Markdown（含围栏代码块），代码块右上角带「复制」。
            流式 delta 贴着底才自动滚（onAiScroll 记 aiPin），用户回翻历史时不抢滚动条。 -->
@@ -252,7 +252,7 @@ window.HostsecPage = {
         <div class="hs-fuse-main">
           <span class="hs-fuse-id">#{{ it.id }}</span>
           <span class="hs-fuse-time mono">{{ it.created_at }}</span>
-          <span class="hs-fuse-hosts" :title="it.host_names">{{ it.host_count }} 台 · {{ it.host_names }}</span>
+          <span class="hs-fuse-hosts" :data-infra-value="it.host_names">{{ it.host_count }} 台 · {{ it.host_names }}</span>
         </div>
         <div class="hs-fuse-ops">
           <el-button text size="small" type="primary" @click="viewFusion(it)">查看</el-button>
@@ -396,6 +396,7 @@ window.HostsecPage = {
       return groups
     }
   },
+  watch: { pageActive(active) { if (active) this.loadHosts() } },
   mounted() {
     this.loadHosts()
     // 与主机列表并行：状态列要在首屏就有内容，不能等用户点「最近」
@@ -407,14 +408,14 @@ window.HostsecPage = {
     hostOS(row) {
       try { return (JSON.parse(row.info_json || '{}') || {}).os || '' } catch (e) { return '' }
     },
-    async loadHosts() {
-      this.loadingHosts = true
-      try {
-        const r = await api.get('/hosts', { params: { all: 1 } })
-        if (r.code === 0) this.hosts = (r.data && r.data.list) || []
-      } catch (e) { /* 拦截器已提示 */ } finally { this.loadingHosts = false }
+    loadHosts() {
+      return queryList(this, '/hosts', { all: 1 }, rows => {
+        const byId = new Map(rows.map(h => [h.id, h]))
+        this.selected = this.selected.map(h => byId.get(h.id)).filter(Boolean)
+        this.hosts = rows
+      }, 'loadingHosts')
     },
-    onSelectionChange(rows) { this.selected = rows || [] },
+    onSelectionChange(rows) { this.selected = (rows || []).filter(h => this.hosts.some(current => current.id === h.id)) },
     // scan 起一次分析：ids 为要分析的主机（行内「分析」传单台，表头「分析所选」传勾选的多台）。
     // 结果不开全局结果表，只回填到每行的「最近状态」；单主机跑完直接开抽屉（用户点「分析」就是想看结果）。
     // scanBusy 覆盖「发起 → 轮询 → 拉报告」全程：并发发起会让先前的任务失去收尾，行会一直停在「分析中…」。

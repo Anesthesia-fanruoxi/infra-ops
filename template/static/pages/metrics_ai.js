@@ -20,7 +20,7 @@ window.MetricsAIGen = {
       本次消耗 <b>{{ fmtNum(usage.total_tokens) }}</b> tokens<span v-if="used_metrics"> · 参考 {{ used_metrics }} 个指标作上下文</span> · 耗时 {{ fmtMs(usage.elapsed_ms) }}<span v-if="usage.source === 'estimated'"> · 接口未返回用量，按字符估算</span>
     </span>
     <span class="metrics-ai-spacer"></span>
-    <span class="metrics-ai-model mono" v-if="cfg.enabled && cfg.model" :title="cfg.base_url">{{ cfg.model }}</span>
+    <span class="metrics-ai-model mono" v-if="cfg.enabled && cfg.model" :data-infra-value="cfg.base_url">{{ cfg.model }}</span>
     <el-button text size="small" @click="$emit('open-config')"><el-icon style="margin-right:4px"><Setting /></el-icon>AI 设置</el-button>
   </div>
 
@@ -56,7 +56,7 @@ window.MetricsAIGen = {
         <span class="metrics-ai-draft-tag" :class="draftActive ? 'is-live' : 'is-dead'">{{ draftActive ? (draftReset ? '重试修正中…' : '生成中…') : '草稿 · 未采用' }}</span>
         <span class="metrics-ai-draft-hint" v-if="draftActive">完成并试跑校验后自动填入表达式框</span>
       </div>
-      <div class="metrics-ai-draft-note" v-if="draftReset" :title="draftResetDetail">{{ draftReset }}</div>
+      <div class="metrics-ai-draft-note" v-if="draftReset" :data-infra-value="draftResetDetail">{{ draftReset }}</div>
       <pre class="metrics-ai-draft-expr" v-if="draftPromql">{{ draftPromql }}</pre>
       <div class="metrics-ai-draft-explain" v-if="draftExplain">{{ draftExplain }}</div>
       <div class="metrics-ai-draft-wait" v-if="draftActive && !draftPromql && !draftExplain">正在等待模型响应…</div>
@@ -217,7 +217,7 @@ window.MetricsAIExplain = {
     <template #header>
       <div class="metrics-ai-dialog-head">
         <span class="metrics-ai-title">AI 解读</span>
-        <span class="metrics-ai-model mono" v-if="cfg.enabled && cfg.model" :title="cfg.base_url">{{ cfg.model }}</span>
+        <span class="metrics-ai-model mono" v-if="cfg.enabled && cfg.model" :data-infra-value="cfg.base_url">{{ cfg.model }}</span>
         <span class="metrics-ai-spacer"></span>
         <el-button text size="small" @click="$emit('open-config')"><el-icon style="margin-right:4px"><Setting /></el-icon>AI 设置</el-button>
       </div>

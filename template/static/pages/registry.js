@@ -24,8 +24,8 @@ window.RegistryPage = {
         </div>
         <div class="header-extra">
           <el-radio-group v-model="viewMode" size="small" class="hosts-view-switch">
-            <el-radio-button label="table">表格</el-radio-button>
             <el-radio-button label="card">卡片</el-radio-button>
+            <el-radio-button label="table">表格</el-radio-button>
           </el-radio-group>
           <el-button text :loading="pinging" @click="loadConns"><el-icon style="margin-right:4px"><Refresh /></el-icon>刷新</el-button>
           <el-button type="primary" @click="openForm(null)">新增连接</el-button>
@@ -49,7 +49,7 @@ window.RegistryPage = {
             <template #default="{row}"><span class="action-badge" :class="row.auth_type==='basic'?'credential':'other'">{{row.auth_type==='basic'?'账号认证':'匿名'}}</span></template>
           </el-table-column>
           <el-table-column label="备注" prop="remark" min-width="120">
-            <template #default="{row}"><span :title="row.remark" style="color:#6B7280">{{row.remark || '-'}}</span></template>
+            <template #default="{row}"><span :data-infra-value="row.remark" style="color:#6B7280">{{row.remark || '-'}}</span></template>
           </el-table-column>
           <el-table-column label="更新时间" width="158">
             <template #default="{row}"><span class="mono" style="font-size:12.5px;color:#6B7280">{{row.updated_at||'-'}}</span></template>
@@ -74,18 +74,18 @@ window.RegistryPage = {
           <header class="tool-card-head">
             <div class="tool-card-icon">R</div>
             <div class="tool-card-idbox">
-              <h3 class="tool-card-name" :title="row.name">{{row.name}}</h3>
-              <div class="tool-card-endpoint mono" :title="row.url">{{row.url}}</div>
+              <h3 class="tool-card-name" :data-infra-value="row.name">{{row.name}}</h3>
+              <div class="tool-card-endpoint mono" :data-infra-value="row.url">{{row.url}}</div>
               <span class="tool-status" :class="stClass(row._st)"><span class="st-dot"></span>{{row._testing ? '探测中' : stText(row._st)}}</span>
             </div>
-            <el-button text class="host-card-more" @click.stop="openForm(row)" title="编辑">···</el-button>
+            <el-button text class="host-card-more" @click.stop="openForm(row)" data-infra-tip="编辑">···</el-button>
           </header>
           <div class="tool-card-meta">
             <span class="action-badge" :class="row.insecure?'other':'host'">{{row.insecure?'HTTP:insecure':'HTTPS'}}</span>
             <span class="action-badge" :class="row.auth_type==='basic'?'credential':'other'">{{row.auth_type==='basic'?'账号认证':'匿名'}}</span>
             <span v-if="row.auth_type==='basic'" class="tool-card-user mono">{{row.username}}</span>
           </div>
-          <div class="tool-card-remark" v-if="row.remark" :title="row.remark">{{row.remark}}</div>
+          <div class="tool-card-remark" v-if="row.remark" :data-infra-value="row.remark">{{row.remark}}</div>
           <footer class="tool-card-actions">
             <button type="button" class="hca-btn" @click="testConn(row)" :disabled="row._testing">{{row._testing?'测试中…':'测试'}}</button>
             <button type="button" class="hca-btn" @click="openForm(row)">编辑</button>
@@ -158,7 +158,7 @@ window.RegistryPage = {
           <div class="reg-list" v-loading="loadingCatalog">
             <div v-for="img in filteredImgs" :key="img.name"
                  class="reg-item" :class="{active: selImg===img.name}"
-                 @click="selectImg(img.name)" :title="img.name">
+                 @click="selectImg(img.name)" :data-infra-tip="img.name">
               <span class="reg-name">{{img.name}}</span>
             </div>
             <empty-state v-if="!loadingCatalog && !filteredImgs.length" text="暂无镜像" />
@@ -177,7 +177,7 @@ window.RegistryPage = {
                 </el-table-column>
                 <el-table-column label="标签" min-width="120">
                   <template #default="{row}">
-                    <span class="reg-tag-name mono" :title="row">{{row}}</span>
+                    <span class="reg-tag-name mono" :data-infra-value="row">{{row}}</span>
                     <span class="action-badge other" style="margin-left:7px;font-size:10px">tag</span>
                   </template>
                 </el-table-column>
@@ -185,14 +185,14 @@ window.RegistryPage = {
                   <template #default="{row}"><span class="mono" style="font-size:12px;color:var(--text-sub)">{{tagMeta(row).size!=null ? fmtSize(tagMeta(row).size) : '—'}}</span></template>
                 </el-table-column>
                 <el-table-column label="创建时间" min-width="156">
-                  <template #default="{row}"><span class="mono reg-tag-created" :title="tagMeta(row).created">{{tagMeta(row).created || '—'}}</span></template>
+                  <template #default="{row}"><span class="mono reg-tag-created" :data-infra-value="tagMeta(row).created">{{tagMeta(row).created || '—'}}</span></template>
                 </el-table-column>
                 <el-table-column label="Digest" min-width="200">
-                  <template #default="{row}"><span class="reg-tag-digest mono" :title="tagMeta(row).digest">{{tagMeta(row).digest || '—'}}</span></template>
+                  <template #default="{row}"><span class="reg-tag-digest mono" :data-infra-value="tagMeta(row).digest">{{tagMeta(row).digest || '—'}}</span></template>
                 </el-table-column>
                 <el-table-column label="拉取命令" min-width="260">
                   <template #default="{row}">
-                    <span class="reg-pull mono" :title="pullCmd(row)">{{pullCmd(row)}}</span>
+                    <span class="reg-pull mono" :data-infra-value="pullCmd(row)">{{pullCmd(row)}}</span>
                   </template>
                 </el-table-column>
                 <el-table-column label="" fixed="right" width="140">
@@ -216,7 +216,7 @@ window.RegistryPage = {
   data() {
     return {
       conns: [], loadingConn: false, pg: 1, total: 0, pinging: false,
-      viewMode: localStorage.getItem('registry-view-mode') || 'table',
+      viewMode: localStorage.getItem('registry-view-mode') || 'card',
       dialog: false, form: {}, saving: false,
       current: null,
       allImgs: [], filteredImgs: [], appliedTags: [], kw: '', selImg: '',

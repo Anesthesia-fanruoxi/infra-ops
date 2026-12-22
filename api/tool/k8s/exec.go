@@ -237,6 +237,10 @@ func sseEvent(c *gin.Context, writeMu *sync.Mutex, event string, data any) {
 // logs=日志流，exec=容器交互终端，file=容器文件下载。
 func (h handler) stream(c *gin.Context) {
 	switch c.Param("kind") {
+	case "monitor":
+		h.monitorStream(c)
+	case "watch":
+		h.watchRuntime(c)
 	case "logs":
 		h.logStream(c)
 	case "exec":

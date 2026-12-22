@@ -51,7 +51,7 @@ window.RedisExplorer = {
     <el-table v-if="keys.length" class="redis-table" :data="keys" style="width:100%" size="small"
       :max-height="tableMaxHeight" v-loading="loading" @row-click="openValue">
       <el-table-column label="Key" min-width="320">
-        <template #default="{row}"><span class="redis-key mono" :title="row.key">{{row.key}}</span></template>
+        <template #default="{row}"><span class="redis-key mono" :data-infra-value="row.key">{{row.key}}</span></template>
       </el-table-column>
       <el-table-column label="类型" width="108">
         <template #default="{row}"><span class="redis-type" :class="typeClass(row.type)">{{row.type || '—'}}</span></template>

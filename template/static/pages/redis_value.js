@@ -76,7 +76,7 @@
             <template #default="{row}"><span class="mono">{{row.a}}</span></template>
           </el-table-column>
           <el-table-column :label="cols[1]" min-width="220">
-            <template #default="{row}"><span class="redis-value-text" :title="row.b">{{row.b}}</span></template>
+            <template #default="{row}"><span class="redis-value-text" :data-infra-value="row.b">{{row.b}}</span></template>
           </el-table-column>
         </el-table>
         <div v-if="detail.truncated" class="redis-value-note">

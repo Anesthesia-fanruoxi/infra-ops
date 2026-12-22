@@ -96,13 +96,13 @@ window.AuditPage = {
             <div class="audit-node-head">
               <span class="audit-node-action">
                 <span class="action-badge" :class="methodClass(item.action)">{{methodOf(item.action)}}</span>
-                <span class="audit-path" :title="item.action">{{pathOf(item.action)}}</span>
+                <span class="audit-path" :data-infra-value="item.action">{{pathOf(item.action)}}</span>
               </span>
-              <span class="audit-node-time" :title="item.created_at">{{relativeTime(item.created_at)}}</span>
+              <span class="audit-node-time" :data-infra-value="item.created_at">{{relativeTime(item.created_at)}}</span>
             </div>
             <div class="audit-node-result">
               <span class="audit-result-tag" :class="isFail(item) ? 'fail' : 'ok'">{{isFail(item) ? '失败' : '成功'}}</span>
-              <span class="audit-result-msg" v-if="resultText(item)" :title="item.message">{{resultText(item)}}</span>
+              <span class="audit-result-msg" v-if="resultText(item)" :data-infra-value="item.message">{{resultText(item)}}</span>
               <span class="audit-result-code" v-if="isFail(item)">code {{item.code}}</span>
             </div>
             <div class="audit-node-meta">
@@ -165,14 +165,14 @@ window.AuditPage = {
         </el-table-column>
         <el-table-column label="公告数" width="90" align="center">
           <template #default="{row}">
-            <el-tooltip v-if="patchAdvisories(row).length" placement="top" effect="dark" :show-after="100">
+            <infra-tip v-if="patchAdvisories(row).length" placement="top" effect="dark" :show-after="100">
               <template #content>
                 <div class="lp-tip-list">
                   <div v-for="a in patchAdvisories(row)" :key="a" class="lp-tip-line mono">{{a}}</div>
                 </div>
               </template>
               <span class="lp-count">{{row.advisory_count}} 条</span>
-            </el-tooltip>
+            </infra-tip>
             <span v-else class="faint">—</span>
           </template>
         </el-table-column>
@@ -183,14 +183,14 @@ window.AuditPage = {
         </el-table-column>
         <el-table-column label="事务号" width="90" align="center">
           <template #default="{row}">
-            <span v-if="row.history_id" class="mono" :title="'可回退：dnf history undo ' + row.history_id">#{{row.history_id}}</span>
+            <span v-if="row.history_id" class="mono" :data-infra-tip="'可回退：dnf history undo ' + row.history_id">#{{row.history_id}}</span>
             <span v-else class="faint">—</span>
           </template>
         </el-table-column>
         <el-table-column label="耗时" width="90" align="center">
           <template #default="{row}"><span class="mono faint">{{fmtDuration(row.duration_ms)}}</span></template>
         </el-table-column>
-        <el-table-column label="命令" min-width="260" show-overflow-tooltip>
+        <el-table-column label="命令" min-width="260" class-name="infra-overflow">
           <template #default="{row}"><span class="mono">{{row.cmd || '（未执行到命令）'}}</span></template>
         </el-table-column>
         <el-table-column label="输出" width="90" fixed="right" align="center">

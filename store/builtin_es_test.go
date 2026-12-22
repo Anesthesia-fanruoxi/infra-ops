@@ -52,11 +52,11 @@ func TestElasticsearchTemplatePasswordContract(t *testing.T) {
 		t.Fatal("脚本未消费 elastic_password 变量")
 	}
 	for _, want := range []string{
-		"gen_password",                                // 留空时随机生成
-		"OLD_PASS",                                    // 未填写时沿用 secrets.env 中的既有密码
-		"_security/user/elastic/_password",            // 已有数据时真正改密
-		"elasticsearch-reset-password",                // 旧数据没有密码记录时的兜底重置
-		"xpack.security.enabled=true",                 // 认证必须是开启的
+		"gen_password",                     // 留空时随机生成
+		"OLD_PASS",                         // 未填写时沿用 secrets.env 中的既有密码
+		"_security/user/elastic/_password", // 已有数据时真正改密
+		"elasticsearch-reset-password",     // 旧数据没有密码记录时的兜底重置
+		"xpack.security.enabled=true",      // 认证必须是开启的
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("缺少密码处理的关键逻辑: %s", want)
@@ -66,7 +66,9 @@ func TestElasticsearchTemplatePasswordContract(t *testing.T) {
 
 // TestElasticsearchDowngradeGuard ES 9.x 在数据目录写的是 nodes「标记文件」（声明最低兼容 8.0），
 // 7.x/8.x 读到它直接拒绝启动：
-//   data path [...] is not compatible with Elasticsearch v7.17.6
+//
+//	data path [...] is not compatible with Elasticsearch v7.17.6
+//
 // 内置模板与 ES 集群套件脚本挂的是同一个数据目录，两处都要在起容器之前拦住，
 // 否则用户只能看到一屏 Java 堆栈、还以为换版本就能解决。
 func TestElasticsearchDowngradeGuard(t *testing.T) {
@@ -92,11 +94,10 @@ func TestElasticsearchDowngradeGuard(t *testing.T) {
 		t.Fatal("降级预检必须在 docker compose up 之前")
 	}
 
-	node, err := StackFS.ReadFile("stacks/elasticsearch/scripts/node.sh")
+	ns, err := LoadStackPhase(FindBuiltinStack("elasticsearch"), "cluster", "node")
 	if err != nil {
 		t.Fatalf("读取集群节点脚本失败: %v", err)
 	}
-	ns := string(node)
 	const nodeGuard = `if [ -f "${HOME_DIR}/data/nodes" ]`
 	if !strings.Contains(ns, nodeGuard) {
 		t.Fatal("ES 集群节点脚本缺少 9.x 数据目录降级预检")

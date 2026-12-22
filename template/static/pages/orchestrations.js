@@ -1,5 +1,5 @@
 window.OrchestrationsPage = {
-  props: ['page', 'versionData'],
+  props: ['page', 'versionData', 'pageActive'],
   mixins: [window.OrchDrawerMixin],
   template: `
 <div class="orch-page">
@@ -35,7 +35,7 @@ window.OrchestrationsPage = {
     <el-table :data="displayList" style="width:100%" v-loading="loading" @row-click="rowClick">
       <el-table-column label="名称" width="110">
         <template #default="{row}"><span style="font-weight:600">{{row.name}}</span>
-          <div v-if="row.description" :title="row.description" style="font-size:11px;color:var(--text-faint);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all">{{row.description}}</div></template>
+          <div v-if="row.description" :data-infra-value="row.description" style="font-size:11px;color:var(--text-faint);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all">{{row.description}}</div></template>
       </el-table-column>
       <el-table-column label="流水线" min-width="240">
         <template #default="{row}">
@@ -53,7 +53,7 @@ window.OrchestrationsPage = {
       <el-table-column label="状态" width="150">
         <template #default="{row}">
           <span class="status-badge" :class="stateClass(row.state)"><span class="dot"></span>{{stateLabel(row.state)}}</span>
-          <span v-if="row.pending_steps" class="orch-pending-chip" title="已追加但尚未执行的步骤/主机">待执行 {{row.pending_steps}}</span>
+          <span v-if="row.pending_steps" class="orch-pending-chip" data-infra-tip="已追加但尚未执行的步骤/主机">待执行 {{row.pending_steps}}</span>
         </template>
       </el-table-column>
       <el-table-column label="更新时间" width="148">
@@ -130,17 +130,17 @@ window.OrchestrationsPage = {
             @dragstart="onDragStart(i,$event)" @dragover.prevent="dragOver=i"
             @dragleave="dragOver=null" @dragend="onDragEnd" @drop.prevent="onDropTo(i)"
             @click="editIdx=i">
-            <el-icon v-if="form.runStepCount" class="orch-step-grip" title="执行过的任务顺序锁定"><Lock /></el-icon>
-            <el-icon v-else class="orch-step-grip" title="拖动排序"><Rank /></el-icon>
+            <el-icon v-if="form.runStepCount" class="orch-step-grip" data-infra-tip="执行过的任务顺序锁定"><Lock /></el-icon>
+            <el-icon v-else class="orch-step-grip" data-infra-tip="拖动排序"><Rank /></el-icon>
             <span class="add-step-seq">{{i+1}}</span>
             <div class="orch-step-item-info">
-              <b :title="s.template_name">{{s.template_name}}</b>
+              <b :data-infra-value="s.template_name">{{s.template_name}}</b>
               <small>{{(s.hostIds||[]).length}} 台主机<template v-if="hostVarTotal(s)"> · {{hostVarTotal(s)}} 台覆盖变量</template></small>
             </div>
-            <span v-if="stepDone(s)" class="orch-step-lock-chip" title="已全部完成，继续执行时自动跳过">已完成</span>
-            <span v-else-if="s.existing" class="orch-step-lock-chip" title="已执行，已成功的主机锁定">已执行</span>
+            <span v-if="stepDone(s)" class="orch-step-lock-chip" data-infra-tip="已全部完成，继续执行时自动跳过">已完成</span>
+            <span v-else-if="s.existing" class="orch-step-lock-chip" data-infra-tip="已执行，已成功的主机锁定">已执行</span>
             <span class="orch-step-item-tools" @click.stop v-if="!s.existing">
-              <el-icon class="orch-step-item-del" title="移除" @click="removeStep(i)"><Close /></el-icon>
+              <el-icon class="orch-step-item-del" data-infra-tip="移除" @click="removeStep(i)"><Close /></el-icon>
             </span>
           </div>
           <div v-if="!form.steps.length" class="deploy-placeholder">点击上方「添加步骤」，勾选模板（可多选）创建步骤</div>
@@ -179,7 +179,7 @@ window.OrchestrationsPage = {
               <span class="deploy-host-name">{{hostLabel(h)}}</span>
               <span class="mono deploy-host-ip">{{h.ip}}</span>
               <span v-if="hostLocked(editStep,h.id)" class="orch-step-lock-chip">已完成</span>
-              <span v-else-if="hostFixed(editStep,h.id)" class="orch-step-lock-chip" title="已纳入已执行的步骤，不能移除">已纳入</span>
+              <span v-else-if="hostFixed(editStep,h.id)" class="orch-step-lock-chip" data-infra-tip="已纳入已执行的步骤，不能移除">已纳入</span>
               <span class="status-badge" :class="h.status"><span class="dot"></span>{{h.status==='online'?'在线':h.status==='offline'?'离线':'未验证'}}</span>
             </label>
             <div v-if="!unitHosts(editStep).length" class="deploy-placeholder">无匹配主机，请勾选本步骤要执行的主机</div>
@@ -308,7 +308,7 @@ window.OrchestrationsPage = {
       <div class="orch-rd-l1">
         <template v-for="(s, i) in drawerSteps" :key="s.seq">
           <span v-if="i>0" class="orch-rd-arrow">→</span>
-          <span class="orch-rd-step" :class="stepCls(s)" :title="s.name" @click="selectStep(s.seq)">
+          <span class="orch-rd-step" :class="stepCls(s)" :data-infra-tip="s.name" @click="selectStep(s.seq)">
             <span class="orch-rd-step-no">{{ s.seq }}</span>
             <span class="orch-rd-step-name">{{ s.name }}</span>
             <span class="orch-rd-step-mark">{{ stepMark(s) }}</span>
@@ -357,7 +357,7 @@ window.OrchestrationsPage = {
       detailCache: {}, // orchId -> [templateName...] 列表页流水线预览
       templates: [], templatesLoading: false, hostOptions: [], hostLoading: false,
       // 平台 MySQL 连接候选：步骤变量 type=mysql 时使用（与基础建设共用同一个下拉组件）
-      mysqlConns: [], mysqlConnsLoading: false, mysqlConnsLoaded: false,
+      mysqlConns: [], mysqlConnsLoading: false,
       editorVisible: false,
       nameDialogVisible: false, nameDraft: '',
       dragIdx: null, dragOver: null,
@@ -423,6 +423,7 @@ window.OrchestrationsPage = {
     }
   },
   mounted() { this.loadList() },
+  watch: { pageActive(active) { if (active && this.editorVisible) { this.loadHosts(); this.loadMySQLConns() } } },
   beforeUnmount() { this.disconnectRunSse() },
   methods: {
     async loadList() {
@@ -442,25 +443,19 @@ window.OrchestrationsPage = {
       } catch(e) {}
     },
     pipePreview(id) { return this.detailCache[id] || [] },
+    loadHosts() {
+      return queryList(this, '/hosts', { all: 1 }, rows => { this.hostOptions = rows }, 'hostLoading')
+    },
     async onEditorOpen() {
+      this.loadHosts()
       if (!this.templates.length) {
         this.templatesLoading = true
         try { const r = await api.get('/deploy/templates'); if (r.code === 0) this.templates = r.data || [] } catch(e) {} finally { this.templatesLoading = false }
       }
-      if (!this.hostOptions.length) {
-        this.hostLoading = true
-        try { const r = await api.get('/hosts', { params: { all: 1 } }); if (r.code === 0) this.hostOptions = r.data?.list || [] } catch(e) {} finally { this.hostLoading = false }
-      }
-      this.mysqlConnsLoaded = false // 每次进编辑器都刷一次：连接可能刚在 MySQL 页新增/改过
       this.loadMySQLConns() // 连接清单变化不频繁，进编辑器时懒加载；失败则退回手动填写
     },
-    async loadMySQLConns() {
-      if (this.mysqlConnsLoading || this.mysqlConnsLoaded) return
-      this.mysqlConnsLoading = true
-      try {
-        const r = await api.get('/mysql', { params: { all: 1 } })
-        if (r.code === 0) { this.mysqlConns = r.data?.list || []; this.mysqlConnsLoaded = true }
-      } catch (e) { /* 接口不可用时只影响连接下拉，手填地址仍可用 */ } finally { this.mysqlConnsLoading = false }
+    loadMySQLConns() {
+      return queryList(this, '/mysql', { all: 1 }, rows => { this.mysqlConns = rows }, 'mysqlConnsLoading')
     },
     tplVars(tid) {
       const t = this.templates.find(x => x.id === tid)

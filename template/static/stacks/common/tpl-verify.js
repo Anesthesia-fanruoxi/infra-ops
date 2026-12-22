@@ -37,13 +37,13 @@
                 </div>
                 <div class="stk-vf-ep-host-eps">
                   <div class="stk-vf-ep-mini" v-for="ep in hg.endpoints" :key="ep.url">
-                    <span class="stk-vf-ep-svc" :class="epRoleClass(ep.name, hg.role)" :title="ep.name + ' · ' + epRoleText(ep.name, hg.role)">{{ep.name}}</span>
+                    <span class="stk-vf-ep-svc" :class="epRoleClass(ep.name, hg.role)" :data-infra-value="ep.name + ' · ' + epRoleText(ep.name, hg.role)">{{ep.name}}</span>
                     <span class="stk-vf-ep-badge" :class="epProtocolClass(ep.url)">{{epProtocolLabel(ep.url)}}</span>
-                    <span class="mono stk-vf-ep-mini-url" :title="ep.url">{{ep.url}}</span>
-                    <span class="stk-vf-ep-acts"><a v-if="isWebUrl(ep.url)" class="stk-vf-ep-open" :href="ep.url" target="_blank" rel="noopener" title="打开 Web 界面">
+                    <span class="mono stk-vf-ep-mini-url" :data-infra-value="ep.url">{{ep.url}}</span>
+                    <span class="stk-vf-ep-acts"><a v-if="isWebUrl(ep.url)" class="stk-vf-ep-open" :href="ep.url" target="_blank" rel="noopener" data-infra-tip="打开 Web 界面">
                       <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
                     </a>
-                    <span class="stk-vf-ep-copy" @click="copyText(ep.url)" title="复制地址">
+                    <span class="stk-vf-ep-copy" @click="copyText(ep.url)" data-infra-tip="复制地址">
                       <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                     </span></span>
                   </div>
@@ -73,18 +73,18 @@
             </el-table-column>
             <el-table-column prop="instances" :label="verifyCompCountLabel" min-width="200" :show-overflow-tooltip="false">
               <template #default="{row}">
-                <el-tooltip v-if="row.instList && row.instList.length" placement="top" :show-after="120" raw-content :content="tipHtml(row.instList)">
+                <infra-tip v-if="row.instList && row.instList.length" placement="top" :show-after="120" raw-content :content="tipHtml(row.instList)">
                   <span class="stk-vf-cell-text mono">{{row.instances}}</span>
-                </el-tooltip>
+                </infra-tip>
                 <span v-else class="stk-vf-cell-text mono" :class="{'stk-vf-cell-muted': !row.instances || row.instances === '无'}">{{row.instances}}</span>
               </template>
             </el-table-column>
             <el-table-column prop="version" label="版本" width="90" :show-overflow-tooltip="false" />
             <el-table-column prop="uptime" label="运行时间" min-width="140" :show-overflow-tooltip="false">
               <template #default="{row}">
-                <el-tooltip v-if="row.uptime && row.uptime !== '-'" placement="top" :show-after="120" raw-content :content="tipHtml(row.uptimeList)">
+                <infra-tip v-if="row.uptime && row.uptime !== '-'" placement="top" :show-after="120" raw-content :content="tipHtml(row.uptimeList)">
                   <span class="stk-vf-cell-text">{{row.uptime}}</span>
-                </el-tooltip>
+                </infra-tip>
                 <span v-else class="stk-vf-cell-text stk-vf-cell-muted">—</span>
               </template>
             </el-table-column>
@@ -112,13 +112,13 @@
                 </div>
                 <div class="stk-vf-ep-host-eps">
                   <div class="stk-vf-ep-mini" v-for="ep in hg.endpoints" :key="ep.url">
-                    <span class="stk-vf-ep-svc" :class="epRoleClass(ep.name, hg.role)" :title="ep.name + ' · ' + epRoleText(ep.name, hg.role)">{{ep.name}}</span>
+                    <span class="stk-vf-ep-svc" :class="epRoleClass(ep.name, hg.role)" :data-infra-value="ep.name + ' · ' + epRoleText(ep.name, hg.role)">{{ep.name}}</span>
                     <span class="stk-vf-ep-badge" :class="epProtocolClass(ep.url)">{{epProtocolLabel(ep.url)}}</span>
-                    <span class="mono stk-vf-ep-mini-url" :title="ep.url">{{ep.url}}</span>
-                    <span class="stk-vf-ep-acts"><a v-if="isWebUrl(ep.url)" class="stk-vf-ep-open" :href="ep.url" target="_blank" rel="noopener" title="打开 Web 界面">
+                    <span class="mono stk-vf-ep-mini-url" :data-infra-value="ep.url">{{ep.url}}</span>
+                    <span class="stk-vf-ep-acts"><a v-if="isWebUrl(ep.url)" class="stk-vf-ep-open" :href="ep.url" target="_blank" rel="noopener" data-infra-tip="打开 Web 界面">
                       <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
                     </a>
-                    <span class="stk-vf-ep-copy" @click="copyText(ep.url)" title="复制地址">
+                    <span class="stk-vf-ep-copy" @click="copyText(ep.url)" data-infra-tip="复制地址">
                       <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                     </span></span>
                   </div>
@@ -149,18 +149,18 @@
             </el-table-column>
             <el-table-column prop="replication" :label="verifyCountLabel" min-width="200" :show-overflow-tooltip="false">
               <template #default="{row}">
-                <el-tooltip v-if="row.instList && row.instList.length" placement="top" :show-after="120" raw-content :content="tipHtml(row.instList)">
+                <infra-tip v-if="row.instList && row.instList.length" placement="top" :show-after="120" raw-content :content="tipHtml(row.instList)">
                   <span class="stk-vf-cell-text mono"><span class="stk-vf-cell-count">{{row.instList.length}}</span>{{row.replication}}</span>
-                </el-tooltip>
+                </infra-tip>
                 <span v-else class="stk-vf-cell-text mono" :class="{'stk-vf-cell-muted': !row.replication || row.replication === '—'}">{{row.replication || '—'}}</span>
               </template>
             </el-table-column>
             <el-table-column prop="version" label="版本" width="90" :show-overflow-tooltip="false" />
             <el-table-column prop="uptime" label="运行时间" min-width="140" :show-overflow-tooltip="false">
               <template #default="{row}">
-                <el-tooltip v-if="row.uptime && row.uptime !== '-'" placement="top" :show-after="120" raw-content :content="tipHtml(row.uptimeList)">
+                <infra-tip v-if="row.uptime && row.uptime !== '-'" placement="top" :show-after="120" raw-content :content="tipHtml(row.uptimeList)">
                   <span class="stk-vf-cell-text">{{row.uptime}}</span>
-                </el-tooltip>
+                </infra-tip>
                 <span v-else class="stk-vf-cell-text stk-vf-cell-muted">—</span>
               </template>
             </el-table-column>
@@ -174,7 +174,7 @@
         <div class="stk-vf-pass-row">
           <span class="stk-vf-pass-dots">●●●●●●●●●●●●</span>
           <span class="stk-vf-pass-label">已配置</span>
-          <div class="stk-vf-pass-copy" @click="copyText(verifyPassword)" title="复制密码">
+          <div class="stk-vf-pass-copy" @click="copyText(verifyPassword)" data-infra-tip="复制密码">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </div>
         </div>

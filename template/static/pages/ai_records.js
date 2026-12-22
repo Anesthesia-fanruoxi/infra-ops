@@ -123,7 +123,7 @@ window.AIRecords = {
     <el-table-column label="tokens" width="176">
       <template #default="{row}">
         <span class="mono mysql-logs-token">{{ fmtNum(row.prompt_tokens) }} + {{ fmtNum(row.completion_tokens) }} = <b>{{ fmtNum(row.total_tokens) }}</b></span>
-        <span class="mysql-logs-est" v-if="row.token_source === 'estimated'" title="接口没有返回用量，此处是按字符估算的近似值">估算</span>
+        <span class="mysql-logs-est" v-if="row.token_source === 'estimated'" data-infra-tip="接口没有返回用量，此处是按字符估算的近似值">估算</span>
       </template>
     </el-table-column>
     <el-table-column label="耗时" width="92">

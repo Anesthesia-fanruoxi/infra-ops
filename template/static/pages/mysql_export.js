@@ -64,12 +64,12 @@ window.MySQLExport = {
 
       <div class="mysql-transfer-row">
         <span class="mysql-transfer-label">保存位置</span>
-        <span class="mysql-transfer-path mono" :title="target">{{ target || '未选择' }}</span>
+        <span class="mysql-transfer-path mono" :data-infra-value="target">{{ target || '未选择' }}</span>
         <el-button size="small" :disabled="busy" @click="pickTarget">选择位置</el-button>
       </div>
     </div>
 
-    <div class="mysql-transfer-preview mono" :title="effSQL">{{ tu.oneLine(effSQL, 220) }}</div>
+    <div class="mysql-transfer-preview mono" :data-infra-value="effSQL">{{ tu.oneLine(effSQL, 220) }}</div>
 
     <div class="mysql-transfer-progress" v-if="busy">
       <div class="mysql-transfer-bar"><span></span></div>

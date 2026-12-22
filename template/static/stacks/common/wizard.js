@@ -9,13 +9,13 @@
     return {
       step: 1, stacks: [], stacksLoading: false, selectedKey: '', mode: '',
       bdSel: ['hdfs'], replicas: '0', masterHostId: 0, masters: {},
-      hosts: [], hostsLoading: false, hostsLoaded: false, selectedHostIds: new Set(),
+      hosts: [], memberNames: {}, hostsLoading: false, selectedHostIds: new Set(),
       hostFilter: '', hostSort: { field: 'name', order: 'asc' },
       sharedParams: {}, hostParams: {},
       deploying: false, wizardVisible: false, wizardOp: 'create', clusterName: '',
       catFilter: 'all',
       // 平台 MySQL 连接候选（Type=mysql 变量消费）：部署需要 MySQL 的套件时按需加载
-      mysqlConns: [], mysqlConnsLoading: false, mysqlConnsLoaded: false,
+      mysqlConns: [], mysqlConnsLoading: false,
       targetInstance: null, memberHostIds: new Set(),
       scaleInProtected: {}, instPlan: null, opPlan: null, opPlanErr: '', opPlanLoading: false,
       instances: [], instancesLoading: false,
@@ -31,6 +31,12 @@
   },
   mounted() { this.loadInstances(); this.loadStacks(); this.connectSetup() },
   watch: {
+    pageActive(active) {
+      if (!active) return
+      this.loadInstances()
+      if (this.wizardVisible || this.instDrawerVisible) this.loadHosts()
+      if (this.wizardVisible && this.mysqlVar) this.loadMySQLConns()
+    },
     // 主节点变更 / 角色规划联动：清理失效指向
     masterHostId() { this.syncMasters() }
   },
@@ -172,27 +178,20 @@
       const d = this.stackCatDefs.find(x => x.key === (s.category || 'service'))
       return d ? d.label : ''
     },
-    async loadHosts() {
-      if (this.hostsLoading) return
-      this.hostsLoading = true
-      try {
-        const r = await api.get('/hosts', { params: { page: 1, page_size: 200, status: 'online' } })
-        if (r.code === 0) { this.hosts = r.data?.list || []; this.hostsLoaded = true }
-      } catch (e) { /* */ } finally { this.hostsLoading = false }
+    loadHosts() {
+      return queryList(this, '/hosts', { all: 1 }, rows => {
+        this.hosts = rows.filter(h => h.status === 'online')
+        this.memberNames = Object.fromEntries(rows.map(h => [h.id, window.hostDisplayName(h)]))
+      }, 'hostsLoading')
     },
     async loadInstances() {
-      this.instancesLoading = true
-      try { const r = await api.get('/stacks/instances', { params: { page: 1, page_size: 50 } }); if (r.code === 0) this.instances = r.data?.list || [] } catch (e) { /* */ }
-      finally { this.instancesLoading = false }
+      await queryList(this, '/stacks/instances', { page: 1, page_size: 50 }, rows => {
+        this.instances = rows
+      }, 'instancesLoading')
     },
     // —— 平台 MySQL 连接（Type=mysql）——
-    async loadMySQLConns() {
-      if (this.mysqlConnsLoading || this.mysqlConnsLoaded) return
-      this.mysqlConnsLoading = true
-      try {
-        const r = await api.get('/mysql', { params: { page: 1, page_size: 200 } })
-        if (r.code === 0) { this.mysqlConns = r.data?.list || []; this.mysqlConnsLoaded = true }
-      } catch (e) { /* 接口未启用时退回手动填写 */ } finally { this.mysqlConnsLoading = false }
+    loadMySQLConns() {
+      return queryList(this, '/mysql', { all: 1 }, rows => { this.mysqlConns = rows }, 'mysqlConnsLoading')
     },
     // 必填口径：选了平台 MySQL 连接时，地址/端口/管理员凭据由后端按连接展开，
     // 表单不再伪造这些派生值，校验也不该要求手填。

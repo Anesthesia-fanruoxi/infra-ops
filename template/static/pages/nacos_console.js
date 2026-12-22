@@ -14,7 +14,7 @@ window.NacosConsole = {
       <div class="reg-whd-name">
         <span class="title">{{ conn.name }}</span>
         <span class="action-badge host">Nacos</span>
-        <span v-if="!conn.username" class="action-badge other" title="连接未配置账号，按匿名访问">匿名</span>
+        <span v-if="!conn.username" class="action-badge other" data-infra-tip="连接未配置账号，按匿名访问">匿名</span>
       </div>
       <div class="mono reg-whd-url">{{ conn.address }}</div>
     </div>
@@ -35,17 +35,17 @@ window.NacosConsole = {
   <div class="nacos-ns-tabs" v-loading="loadingNs">
     <button v-for="m in mergedList" :key="'m' + m.id" type="button"
       class="nacos-ns-tab nacos-ns-tab--vmerge" :class="{ active: ns === 'm:' + m.id }"
-      :title="'合并命名空间 · 成员：' + m.namespaces.map(nsName).join(' + ') + ' · 只有发布会写入 Nacos，其余操作只改本地'" @click="selectMerged(m)">
+      :data-infra-tip="'合并命名空间 · 成员：' + m.namespaces.map(nsName).join(' + ') + ' · 只有发布会写入 Nacos，其余操作只改本地'" @click="selectMerged(m)">
       <el-icon class="nacos-ns-tab-ico"><Files /></el-icon>
       <span class="nacos-ns-tab-name">{{ m.name }}</span>
       <span class="nacos-ns-tab-count">{{ m.items.length }}</span>
     </button>
     <button v-for="n in orderedNamespaces" :key="n.namespace || 'public'" type="button"
-      class="nacos-ns-tab" :class="{ active: !isMerged && isCurrentNs(n) }" :title="nsTitle(n)" @click="selectNs(n)">
+      class="nacos-ns-tab" :class="{ active: !isMerged && isCurrentNs(n) }" :data-infra-tip="nsTitle(n)" @click="selectNs(n)">
       <span class="nacos-ns-tab-name">{{ nsNameOf(n) }}</span>
       <span v-if="n.config_count > 0" class="nacos-ns-tab-count">{{ n.config_count }}</span>
     </button>
-    <button v-if="namespaces.length >= 2" type="button" class="nacos-ns-tabs-set" title="用多个命名空间拼一个虚拟命名空间" @click="openCreate">
+    <button v-if="namespaces.length >= 2" type="button" class="nacos-ns-tabs-set" data-infra-tip="用多个命名空间拼一个虚拟命名空间" @click="openCreate">
       <el-icon><Plus /></el-icon><span>合并空间</span>
     </button>
     <span v-if="!loadingNs && !namespaces.length" class="nacos-ns-tabs-empty">未读取到命名空间</span>
@@ -62,7 +62,7 @@ window.NacosConsole = {
       </div>
       <div class="nacos-list-head">
         <span>{{ total }} 条配置</span>
-        <span :title="isMerged ? mergeMembersTitle : (ns || 'public')">{{ isMerged ? ('合并 ' + mergeMemberCount + ' 份') : activeNsName }}</span>
+        <span :data-infra-value="isMerged ? mergeMembersTitle : (ns || 'public')">{{ isMerged ? ('合并 ' + mergeMemberCount + ' 份') : activeNsName }}</span>
       </div>
       <div class="nacos-list-scroll" v-loading="loadingList">
         <button v-for="it in configs" :key="it.data_id + '@' + it.group" type="button"
@@ -105,7 +105,7 @@ window.NacosConsole = {
         </div>
         <div class="nacos-detail-meta">
           <span class="mono">md5 {{ detail.md5 || '-' }}</span>
-          <span :title="isMerged ? mergeMembersTitle : (detail.tenant || 'public')">{{ isMerged ? ('合并 · ' + mergeLabel) : ('命名空间 ' + activeNsName) }}</span>
+          <span :data-infra-value="isMerged ? mergeMembersTitle : (detail.tenant || 'public')">{{ isMerged ? ('合并 · ' + mergeLabel) : ('命名空间 ' + activeNsName) }}</span>
           <span v-if="detail.app_name">{{ detail.app_name }}</span>
           <span>{{ lineTotal }} 行 · {{ sizeText }}</span>
         </div>
@@ -149,7 +149,7 @@ window.NacosConsole = {
               <el-button text size="small" @click="closeFind"><el-icon><Close /></el-icon></el-button>
             </div>
             </div>
-            <div class="nacos-minimap" ref="mini" title="缩略图：点击或拖动跳转" @mousedown.prevent="onMiniDown">
+            <div class="nacos-minimap" ref="mini" data-infra-tip="缩略图：点击或拖动跳转" @mousedown.prevent="onMiniDown">
               <pre class="nacos-mini-pre">{{ content }}</pre>
               <div class="nacos-mini-view" :style="{ top: miniTop + 'px', height: miniH + 'px' }"></div>
             </div>
@@ -157,7 +157,7 @@ window.NacosConsole = {
         </div>
 
         <!-- 预览态：与编辑态同一套表面（行号 / 缩进参考线 / 缩略图 / 搜索），双击进编辑 -->
-        <div v-else class="nacos-viewer nacos-dark" title="双击正文进入编辑">
+        <div v-else class="nacos-viewer nacos-dark" data-infra-tip="双击正文进入编辑">
           <div class="nacos-viewer-bar">
             <span class="nacos-viewer-hint">{{ fmtLabel }} · 双击正文可编辑 · Ctrl+F 搜索</span>
             <el-button v-if="canPretty" text size="small" @click="showRaw = !showRaw">{{ showRaw ? '格式化' : '原文' }}</el-button>
@@ -188,7 +188,7 @@ window.NacosConsole = {
               <el-button text size="small" @click="closeFind"><el-icon><Close /></el-icon></el-button>
             </div>
             </div>
-            <div class="nacos-minimap" ref="miniView" title="缩略图：点击或拖动跳转" @mousedown.prevent="onMiniDownView">
+            <div class="nacos-minimap" ref="miniView" data-infra-tip="缩略图：点击或拖动跳转" @mousedown.prevent="onMiniDownView">
               <pre class="nacos-mini-pre">{{ displayText }}</pre>
               <div class="nacos-mini-view" :style="{ top: miniTop + 'px', height: miniH + 'px' }"></div>
             </div>
@@ -311,9 +311,9 @@ window.NacosConsole = {
           <div class="nacos-compose-meta mono">{{ it.group }}</div>
         </div>
         <div class="nacos-compose-ops">
-          <button type="button" class="nacos-icon-btn" :disabled="i === 0" title="上移" @click="moveItem(i, -1)"><el-icon><Top /></el-icon></button>
-          <button type="button" class="nacos-icon-btn" :disabled="i === composeItems.length - 1" title="下移" @click="moveItem(i, 1)"><el-icon><Bottom /></el-icon></button>
-          <button type="button" class="nacos-icon-btn danger" title="移出合并空间（不删 Nacos 配置）" @click="composeItems.splice(i, 1)"><el-icon><Remove /></el-icon></button>
+          <button type="button" class="nacos-icon-btn" :disabled="i === 0" data-infra-tip="上移" @click="moveItem(i, -1)"><el-icon><Top /></el-icon></button>
+          <button type="button" class="nacos-icon-btn" :disabled="i === composeItems.length - 1" data-infra-tip="下移" @click="moveItem(i, 1)"><el-icon><Bottom /></el-icon></button>
+          <button type="button" class="nacos-icon-btn danger" data-infra-tip="移出合并空间（不删 Nacos 配置）" @click="composeItems.splice(i, 1)"><el-icon><Remove /></el-icon></button>
         </div>
       </div>
       <div v-if="!composeItems.length" class="nacos-empty-list">还没有收录任何配置</div>

@@ -179,9 +179,45 @@ func TestStackDriverBlueprintContract(t *testing.T) {
 	}
 }
 
+// 遍历驱动声明的全部阶段，包括扩缩容。配置素材取自当前嵌入文件，
+// 所以调整脚本注释、格式或配置内容无需同步维护另一份渲染结果。
+func TestLoadStackPhaseScripts(t *testing.T) {
+	for _, d := range ListStackDrivers() {
+		for _, m := range d.Blueprint().Modes {
+			for _, ph := range stackkit.Phases {
+				file, ok := d.Phase(m.Key, ph)
+				if !ok {
+					continue
+				}
+				t.Run(d.Key()+"/"+m.Key+"/"+ph, func(t *testing.T) {
+					script, err := LoadStackPhase(d, m.Key, ph)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if strings.TrimSpace(script) == "" {
+						t.Fatalf("阶段脚本为空: %s", file.Path)
+					}
+					if strings.Contains(script, "@@") {
+						t.Errorf("阶段脚本中存在未替换的配置占位符: %s", file.Path)
+					}
+					for key, path := range file.Assets {
+						asset, err := StackFS.ReadFile(path)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if strings.TrimSpace(string(asset)) == "" || !strings.Contains(script, string(asset)) {
+							t.Errorf("配置 %s 为空或未注入脚本: %s", key, path)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
 // TestLoadStackPhaseErrorContract 冻结两种报错文案：
 //   - 「未知阶段」由 ValidPhase 判定，与套件无关；
-//   - 「该模式无此阶段脚本」必须带套件 key / 模式 / 阶段三段信息（P0 渲染基线逐字节依赖）。
+//   - 「该模式无此阶段脚本」必须带套件 key / 模式 / 阶段三段信息。
 func TestLoadStackPhaseErrorContract(t *testing.T) {
 	if _, err := LoadStackPhase(FindBuiltinStack("redis"), "replication", "不存在的阶段"); err == nil ||
 		err.Error() != "未知阶段: 不存在的阶段" {

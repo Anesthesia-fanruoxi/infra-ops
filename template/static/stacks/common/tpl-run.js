@@ -10,7 +10,7 @@
       <span v-if="recordMeta.created_at" class="mono faint deploy-drawer-meta-time">{{formatTime(recordMeta.created_at)}}</span>
     </div>
     <div v-if="recordSteps.length" class="stk-run-steps">
-      <span v-for="s in recordSteps" :key="s.key" class="stk-run-step" :class="'is-' + s.status" :title="runStepTitle(s)">
+      <span v-for="s in recordSteps" :key="s.key" class="stk-run-step" :class="'is-' + s.status" :data-infra-value="runStepTitle(s)">
         <i class="dot"></i><span class="stk-run-step-label">{{s.label}}</span>
       </span>
     </div>
@@ -23,7 +23,7 @@
             <span class="mono deploy-host-ip">{{g.host_ip}}</span>
           </div>
           <div class="stk-run-host-comps">
-            <span v-for="c in g.comps" :key="c.comp" class="stk-run-step stk-run-hostcomp" :class="c.status ? 'is-' + c.status : ''" :title="c.label + '：' + c.title">
+            <span v-for="c in g.comps" :key="c.comp" class="stk-run-step stk-run-hostcomp" :class="c.status ? 'is-' + c.status : ''" :data-infra-value="c.label + '：' + c.title">
               <i class="dot"></i><span>{{c.label}}</span><span v-if="c.status" class="stk-run-hostcomp-status">{{compStatusText(c.status)}}</span>
             </span>
           </div>

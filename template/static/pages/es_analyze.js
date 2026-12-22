@@ -19,11 +19,11 @@ window.EsAnalyzeDrawer = {
       <div v-for="d in distinctResults" :key="d.field" class="es-dist-card">
         <div class="es-dist-head"><span class="mono">{{d.field}}</span>
           <span>唯一值 <b>约 {{d.cardinality}}</b>
-            <el-tooltip content="cardinality 基于 HyperLogLog++，precision_threshold 上限 40000，超过后误差上升"><span class="es-an-approx">?</span></el-tooltip>
+            <infra-tip content="cardinality 基于 HyperLogLog++，precision_threshold 上限 40000，超过后误差上升"><span class="es-an-approx">?</span></infra-tip>
           </span>
         </div>
         <div v-for="b in d.top" :key="b.key" class="es-dist-row">
-          <span class="es-dist-key mono" :title="String(b.key)">{{b.key}}</span>
+          <span class="es-dist-key mono" :data-infra-value="String(b.key)">{{b.key}}</span>
           <div class="es-dist-bar"><div class="fill" :style="{width: barPct(b.doc_count, d.top[0].doc_count)}"></div></div>
           <span class="es-dist-count mono">{{b.doc_count}}（{{pct(b.doc_count)}}）</span>
         </div>
@@ -58,9 +58,8 @@ window.EsAnalyzeDrawer = {
       <div v-if="chartView==='chart'" class="es-chart-wrap" v-loading="chartLoading">
         <svg v-if="chartType==='bar'" :viewBox="'0 0 680 300'" class="es-chart-svg">
           <g v-for="(b,i) in bars" :key="i">
-            <rect :x="b.x" :y="300 - 34 - b.h" :width="b.w" :height="b.h" class="es-chart-bar">
-              <title>{{b.label}} · {{fmtNum(b.value)}}<template v-if="b.err>0">（±{{fmtNum(b.err)}}）</template></title>
-            </rect>
+            <rect :x="b.x" :y="300 - 34 - b.h" :width="b.w" :height="b.h" class="es-chart-bar"
+              :data-infra-value="b.label+' · '+fmtNum(b.value)+(b.err>0?'（±'+fmtNum(b.err)+'）':'')"/>
             <text :x="b.x + b.w/2" y="296" text-anchor="middle" class="es-chart-x">{{shortLabel(b.label)}}</text>
             <text :x="b.x + b.w/2" :y="300 - 40 - b.h" text-anchor="middle" class="es-chart-y">{{fmtNum(b.value)}}</text>
           </g>
@@ -68,7 +67,7 @@ window.EsAnalyzeDrawer = {
         </svg>
         <svg v-else-if="chartType==='pie'" :viewBox="'0 0 680 300'" class="es-chart-svg">
           <g v-for="(s,i) in pieSlices" :key="i" :transform="'translate(150,150)'">
-            <path :d="s.d" :fill="pieColor(i)"><title>{{s.label}} · {{fmtNum(s.value)}}</title></path>
+            <path :d="s.d" :fill="pieColor(i)" :data-infra-value="s.label+' · '+fmtNum(s.value)"/>
           </g>
           <g v-for="(s,i) in pieSlices" :key="'l'+i" class="es-pie-legend">
             <rect x="330" :y="34 + i*22" width="12" height="12" :fill="pieColor(i)" />

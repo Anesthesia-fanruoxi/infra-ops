@@ -24,8 +24,8 @@ window.SFTPPage = {
         </div>
         <div class="header-extra">
           <el-radio-group v-model="viewMode" size="small" class="hosts-view-switch">
-            <el-radio-button label="table">表格</el-radio-button>
             <el-radio-button label="card">卡片</el-radio-button>
+            <el-radio-button label="table">表格</el-radio-button>
           </el-radio-group>
           <el-button text :loading="pinging" @click="loadConns"><el-icon style="margin-right:4px"><Refresh /></el-icon>刷新</el-button>
           <el-button type="primary" @click="openForm(null)">新增连接</el-button>
@@ -49,7 +49,7 @@ window.SFTPPage = {
             <template #default="{row}"><span class="action-badge" :class="row.has_password?'credential':'other'">{{row.has_password?'密码':(row.has_key?'私钥':'未配置')}}</span></template>
           </el-table-column>
           <el-table-column label="备注" min-width="130">
-            <template #default="{row}"><span :title="row.remark" style="color:#6B7280">{{row.remark || '-'}}</span></template>
+            <template #default="{row}"><span :data-infra-value="row.remark" style="color:#6B7280">{{row.remark || '-'}}</span></template>
           </el-table-column>
           <el-table-column label="更新时间" width="158">
             <template #default="{row}"><span class="mono" style="font-size:12.5px;color:#6B7280">{{row.updated_at||'-'}}</span></template>
@@ -74,17 +74,17 @@ window.SFTPPage = {
           <header class="tool-card-head">
             <div class="tool-card-icon">S</div>
             <div class="tool-card-idbox">
-              <h3 class="tool-card-name" :title="row.name">{{row.name}}</h3>
-              <div class="tool-card-endpoint mono" :title="row.host">{{row.username}}@{{row.host}}:{{row.port}}</div>
+              <h3 class="tool-card-name" :data-infra-value="row.name">{{row.name}}</h3>
+              <div class="tool-card-endpoint mono" :data-infra-value="row.host">{{row.username}}@{{row.host}}:{{row.port}}</div>
               <span class="tool-status" :class="stClass(row._st)"><span class="st-dot"></span>{{row._testing ? '探测中' : stText(row._st)}}</span>
             </div>
-            <el-button text class="host-card-more" @click.stop="openForm(row)" title="编辑">···</el-button>
+            <el-button text class="host-card-more" @click.stop="openForm(row)" data-infra-tip="编辑">···</el-button>
           </header>
           <div class="tool-card-meta">
             <span class="action-badge" :class="row.has_key?'credential':'other'">{{row.has_key?'私钥认证':(row.has_password?'密码认证':'未配置')}}</span>
             <span v-if="row.has_password" class="tool-card-user mono">密码已存</span>
           </div>
-          <div class="tool-card-remark" v-if="row.remark" :title="row.remark">{{row.remark}}</div>
+          <div class="tool-card-remark" v-if="row.remark" :data-infra-value="row.remark">{{row.remark}}</div>
           <footer class="tool-card-actions">
             <button type="button" class="hca-btn" @click="testConn(row)" :disabled="row._testing">{{row._testing?'测试中…':'测试'}}</button>
             <button type="button" class="hca-btn" @click="openForm(row)">编辑</button>
@@ -188,7 +188,7 @@ window.SFTPPage = {
   data() {
     return {
       conns: [], loadingConn: false, pg: 1, total: 0, pinging: false,
-      viewMode: localStorage.getItem('sftp-view-mode') || 'table',
+      viewMode: localStorage.getItem('sftp-view-mode') || 'card',
       dialog: false, form: {}, saving: false,
       current: null,
       cwd: '/', entries: [], filterKw: '', loadingBrowse: false,

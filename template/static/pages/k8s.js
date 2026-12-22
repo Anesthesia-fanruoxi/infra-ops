@@ -1,17 +1,31 @@
 (() => {
 const kinds = {
-  home:'集群概览', nodes:'节点信息',
+  home:'集群概览', nodes:'节点信息',monitor:'监控中心',
   deployments:'Deployment', statefulsets:'StatefulSet', daemonsets:'DaemonSet',
   pods:'Pod', jobs:'Job', cronjobs:'CronJob', services:'Service', ingresses:'Ingress',
   configmaps:'配置 ConfigMap', secrets:'密钥 Secret', persistentvolumeclaims:'存储卷 PVC', events:'事件'
 }
 const controllers = ['deployments','statefulsets','daemonsets']
 const summary=['namespaces','nodes','nodemetrics','storageclasses','clusterclaims']
+function subsequenceMatch(name,query){
+  let start=0
+  for(const ch of query){
+    const pos=name.indexOf(ch,start)
+    if(pos<0)return false
+    start=pos+1
+  }
+  return true
+}
 const captions={namespaces:'命名空间',nodes:'节点',nodemetrics:'节点用量',storageclasses:'存储类',clusterclaims:'全集群 PVC'}
 
+function podMatch(p,query,extra=[]){
+  const q=query.trim().toLowerCase()
+  return !q||[p.metadata.name,p.spec?.nodeName,p.status?.podIP,p.status?.hostIP,...extra]
+    .some(s=>s&&subsequenceMatch(s.toLowerCase(),q))
+}
 function quantity(v){
   const m=/^([\d.]+)(.*)$/.exec(v)
-  return m ? Number(m[1])*({'':1,n:1e-9,u:1e-6,m:1e-3,Ki:1024,Mi:1048576,Gi:1073741824,K:1e3,M:1e6,G:1e9}[m[2]]??NaN) : NaN
+  return m ? Number(m[1])*({'':1,n:1e-9,u:1e-6,m:1e-3,Ki:1024,Mi:1048576,Gi:1073741824,Ti:2**40,Pi:2**50,Ei:2**60,k:1e3,K:1e3,M:1e6,G:1e9,T:1e12,P:1e15,E:1e18}[m[2]]??NaN) : NaN
 }
 const needsAttention = p=>!['Running','Succeeded'].includes(status(p,'pods'))
 const matches = (pod,selector)=>{
@@ -31,7 +45,12 @@ const matches = (pod,selector)=>{
 
 async function call(x, path='', params={}, method='get', data) {
   const url = '/k8s' + (x ? '/'+x.id : '') + path
-  const r = await api({url,method,data,params:{...params,rev:x?.revision},silent:true})
+  const timeout = path === '/monitor/install' ? 320000 : path.includes('/monitor/rules/ai/run') ? 310000 : path.startsWith('/monitor/') ? 100000 : 15000
+  const r = await api({url,method,data,timeout,params:{...params,rev:x?.revision},silent:true}).catch(e=>{
+    const reason=e.response?.data?.message||e.message
+    if(e.code==='ECONNABORTED'&&method!=='get')throw Error('请求超时，执行结果未知，请刷新核对后再操作')
+    throw Error(reason)
+  })
   if (r.code) throw Error(r.message)
   return r.data
 }
@@ -42,7 +61,7 @@ function status(r,k) {
     case 'secrets': return r.type+' · '+r.keyCount+' 键'
     case 'configmaps': return Object.keys(r.data||{}).length+Object.keys(r.binaryData||{}).length+' 键'
     case 'persistentvolumeclaims': return s.phase
-    case 'pods': return s.containerStatuses?.find(c=>c.state.waiting)?.state.waiting.reason || (s.phase==='Running' && !s.conditions?.some(c=>c.type==='Ready'&&c.status==='True')?'NotReady':s.phase)
+    case 'pods': return s.initContainerStatuses?.find(c=>c.state?.waiting)?.state.waiting.reason || s.containerStatuses?.find(c=>c.state?.waiting)?.state.waiting.reason || (s.phase==='Running' && !s.conditions?.some(c=>c.type==='Ready'&&c.status==='True')?'NotReady':s.phase)
     case 'deployments': case 'statefulsets': return (s.readyReplicas||0)+' / '+r.spec.replicas
     case 'daemonsets': return s.numberReady+' / '+s.desiredNumberScheduled
     case 'events': return r.type
@@ -59,28 +78,56 @@ function roles(node){
   if(labels['kubernetes.io/role'])names.push(labels['kubernetes.io/role'])
   return [...new Set(names)].join(' / ')||'未标注角色'
 }
+// 调度状态同时考虑 cordon（spec.unschedulable）与污点效果：NoSchedule / NoExecute 会阻止未容忍的 Pod 调度。
+function nodeSched(node){
+  const spec=node?.spec||{},taints=spec.taints||[]
+  const hard=taints.filter(t=>t.effect==='NoSchedule'||t.effect==='NoExecute')
+  const soft=taints.filter(t=>t.effect==='PreferNoSchedule')
+  if(spec.unschedulable)return {short:'已封锁',label:'已封锁 · 不可调度',tone:'bad',detail:'节点已 cordon（spec.unschedulable=true）：普通 Pod 不会被调度到该节点。'}
+  if(hard.length)return {short:'受限调度',label:'受限调度',tone:'warn',detail:'存在 '+hard.length+' 个阻止调度污点（'+hard.map(t=>t.key+(t.value?'='+t.value:'')+':'+t.effect).join('、')+'）：未配置对应容忍度的 Pod 不会被调度到该节点。'}
+  if(soft.length)return {short:'软限制',label:'软限制调度',tone:'soft',detail:'仅有 PreferNoSchedule 污点：调度器尽量避开该节点，但不会强制阻止调度。'}
+  return {short:'可调度',label:'可调度',tone:'ok',detail:'节点未封锁且没有阻止调度的污点；仍受亲和性、资源等调度条件约束。'}
+}
 const canDelete=p=>!!p.metadata.uid&&!p.metadata.deletionTimestamp
 const mutationDialog={
-  props:['job','cluster'],emits:['dismiss','changed'],
-  data(){return {busy:false,done:false,processed:0,failed:[],replicas:this.job.targets[0].spec.replicas??1}},
+  props:['job','cluster'],emits:['dismiss','changed','track'],
+  data(){return {busy:false,done:false,processed:0,failed:[],reviewed:false,retry:[],hpa:'',checking:false,replicas:this.job.targets[0].spec.replicas??1}},
   computed:{
     removing(){return this.job.action==='delete'},
     title(){return this.removing?'删除 '+this.job.targets.length+' 个 Pod':this.job.action==='scale'?'调整副本数':'滚动重启'},
     namespaces(){return [...new Set(this.job.targets.map(r=>r.metadata.namespace))].join('、')}
   },
+  async mounted(){
+    if(this.removing)return
+    this.checking=true
+    const m=this.job.targets[0].metadata
+    try{
+      const h=(await call(this.cluster,'/horizontalpodautoscalers',{ns:m.namespace})).items.find(x=>x.spec.scaleTargetRef.name===m.name&&x.spec.scaleTargetRef.kind===kinds[this.job.kind])
+      if(h)this.hpa='自动伸缩由 '+h.metadata.name+' 管理，手工调整的副本数可能被覆盖'
+    }catch{this.hpa='自动伸缩状态未知，请核对 HPA'}
+    finally{this.checking=false}
+  },
   methods:{
     async submit(){
       if(this.busy||this.done)return
       this.busy=true
+      const preview=!this.reviewed
+      this.processed=0
       for(const r of this.job.targets){
         const m=r.metadata
         try{
-          if(this.removing)await call(this.cluster,'/pods/'+m.namespace+'/'+m.name,{uid:m.uid},'delete')
-          else await call(this.cluster,'/deployments/'+m.namespace+'/'+m.name+'/'+this.job.action,{},'patch',{version:m.resourceVersion,replicas:this.replicas})
-        }catch(e){this.failed.push(m.namespace+' / '+m.name+' · '+e.message)}
+          if(this.removing)await call(this.cluster,'/pods/'+m.namespace+'/'+m.name,{uid:m.uid,preview},'delete')
+          else await call(this.cluster,'/'+(this.job.kind||'deployments')+'/'+m.namespace+'/'+m.name+'/'+this.job.action,{},'patch',{version:m.resourceVersion,uid:m.uid,preview,replicas:this.replicas})
+        }catch(e){this.retry.push(r);this.failed.push(m.namespace+' / '+m.name+' · '+e.message)}
         this.processed++
       }
+      if(preview){
+        this.busy=false
+        if(this.failed.length){this.done=true;return}
+        this.reviewed=true;return
+      }
       this.done=true;this.busy=false
+      if(!this.removing&&!this.failed.length)this.$emit('track',this.job)
       this.$emit('changed')
       if(!this.failed.length){ElMessage.success(this.title+'请求已提交');this.$emit('dismiss')}
     }
@@ -88,23 +135,101 @@ const mutationDialog={
   template:`
   <el-dialog :model-value="true" class="km-confirm" append-to-body width="min(540px,92vw)" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy" @close="$emit('dismiss')">
     <template #header><div class="km-heading" :class="{danger:removing}"><i>{{removing?'!':'↻'}}</i><div><strong>{{title}}</strong><small>{{cluster.name}}　/　{{namespaces}}</small></div></div></template>
+    <el-alert v-if="reviewed&&!done" title="服务端预演通过，请核对目标后确认执行" type="warning" :closable="false"/>
     <template v-if="!done">
-      <div class="km-list"><div v-for="r in job.targets" :key="r.metadata.uid"><b>{{r.metadata.name}}</b><small>{{r.metadata.namespace}} · {{removing?(r.spec.nodeName||'未调度'):'Deployment'}}</small></div></div>
+      <div class="km-list"><div v-for="r in job.targets" :key="r.metadata.uid"><b>{{r.metadata.name}}</b><small>{{r.metadata.namespace}} · {{removing?(r.spec.nodeName||'未调度'):job.kind}} · {{r.metadata.ownerReferences?.find(o=>o.controller)?.name||'—'}} · {{r.metadata.uid}}</small><el-button v-if="removing&&job.targets.length>1&&!busy&&!reviewed" link @click="job.targets.splice(job.targets.indexOf(r),1)">移除</el-button></div></div>
+      <el-alert v-if="hpa" :title="hpa" type="warning" :closable="false"/>
+      <p v-if="job.kind==='statefulsets'&&replicas<job.targets[0].spec.replicas">缩容将移除高序号实例，PVC 策略 {{job.targets[0].spec.persistentVolumeClaimRetentionPolicy?.whenScaled||'Retain'}}</p>
       <p v-if="removing">确认删除以上 Pod？容器将终止，本地临时数据可能丢失。控制器可能自动创建替代 Pod。</p>
-      <template v-else-if="job.action==='scale'"><div class="km-scale">当前 {{job.targets[0].spec.replicas}} 个副本 → <el-input-number v-model="replicas" :min="0" :precision="0" :disabled="busy"/></div><p v-if="replicas===0">缩至 0 将停止该工作负载。</p></template>
-      <p v-else>将按 Deployment 的更新策略替换 Pod，请确认服务能够承受重启。</p>
+      <template v-else-if="job.action==='scale'"><div class="km-scale">当前 {{job.targets[0].spec.replicas}} 个副本 → <el-input-number v-model="replicas" :min="0" :precision="0" :disabled="busy||reviewed"/></div><p v-if="replicas===0">缩至 0 将停止该工作负载。</p></template>
+      <p v-else>将按控制器的更新策略替换 Pod，请确认服务能够承受重启。</p>
     </template>
-    <template v-else><b>已提交 {{processed-failed.length}} 项，失败 {{failed.length}} 项</b><div class="km-list"><div v-for="msg in failed" :key="msg">{{msg}}</div></div></template>
-    <template #footer><el-button :disabled="busy" @click="$emit('dismiss')">{{done?'关闭':'取消'}}</el-button>
-      <el-button v-if="!done" :type="removing?'danger':'primary'" :loading="busy" :disabled="job.action==='scale'&&!Number.isInteger(replicas)" @click="submit">{{busy?processed+' / '+job.targets.length:'确认'+title}}</el-button>
+    <template v-else><b>{{reviewed?'已提交':'仅预演通过'}} {{processed-failed.length}} 项，失败 {{failed.length}} 项</b><div class="km-list"><div v-for="msg in failed" :key="msg">{{msg}}</div></div></template>
+    <template #footer><el-button v-if="done&&removing&&retry.length" @click="job.targets=retry;retry=[];reviewed=false;failed=[];processed=0;done=false">重新核对失败项</el-button><el-button autofocus :disabled="busy" @click="$emit('dismiss')">{{done?'关闭':'取消'}}</el-button>
+      <el-button v-if="!done" :type="removing?'danger':'primary'" :loading="busy" :disabled="checking||(job.action==='scale'&&!Number.isInteger(replicas))" @click="submit">{{busy?processed+' / '+job.targets.length:reviewed?'确认'+title:'服务端预演'}}</el-button>
     </template>
   </el-dialog>`
 }
+// A list snapshot and its watch share the exact same namespace / node selector.
+function menuFeed(cluster,key,params,apply,fail,state){
+  let closed=false,source,timer,items
+  const sample=key==='nodemetrics'||key==='nodeusage'
+  function stop(){
+    closed=true
+    clearTimeout(timer)
+    source?.close()
+    window.removeEventListener('pagehide',stop)
+  }
+  function schedule(delay,mode,message){
+    if(closed)return
+    source?.close()
+    source=null
+    clearTimeout(timer)
+    state(mode,message)
+    timer=setTimeout(load,delay)
+  }
+  async function load(){
+    if(closed)return
+    try{
+      const snapshot=await call(cluster,'/'+key,params)
+      if(closed)return
+      if(sample){
+        apply(key==='nodeusage'?snapshot:snapshot.items)
+        schedule(20000,'sample')
+        return
+      }
+      items=snapshot.items.filter(r=>!params.ns||r.metadata.namespace===params.ns)
+      apply(items.slice())
+      const rv=snapshot.metadata?.resourceVersion
+      if(!rv){schedule(5000,'retry','缺少资源版本');return}
+      const args=new URLSearchParams({...params,rv,resource:key,rev:cluster.revision})
+      const es=new EventSource('/api/k8s/'+cluster.id+'/watch/stream?'+args)
+      source=es
+      const on=(name,fn)=>es.addEventListener(name,e=>{if(!closed&&source===es)fn(e)})
+      on('connected',()=>state('live'))
+      on('delta',e=>{
+        const {object:r,type}=JSON.parse(e.data)
+        if(!r?.metadata?.uid||params.ns&&r.metadata.namespace!==params.ns)return
+        const i=items.findIndex(x=>x.metadata.uid===r.metadata.uid)
+        if(type==='DELETED'){
+          if(i<0)return
+          items.splice(i,1)
+        }else if(i<0)items.push(r)
+        else items[i]=r
+        apply(items.slice())
+      })
+      on('invalidate',()=>schedule(200,'connecting'))
+      on('ended',()=>schedule(800,'connecting'))
+      on('fault',e=>schedule(5000,'retry',JSON.parse(e.data)))
+      es.onerror=()=>{if(source===es)schedule(5000,'retry','连接中断')}
+    }catch(e){
+      if(closed)return
+      fail(e.message)
+      schedule(sample?20000:5000,'retry',e.message)
+    }
+  }
+  window.addEventListener('pagehide',stop)
+  return {stop,ready:load()}
+}
+function stopMenu(vm){
+  for(const feed of vm.menuFeeds)feed.stop()
+  vm.menuFeeds=[]
+  vm.syncStates={}
+}
+function startFeed(vm,key,params,apply,fail){
+  vm.syncStates[key]={mode:'connecting'}
+  const feed=menuFeed(vm.cluster||vm.active,key,params,apply,fail,(mode,message)=>{
+    vm.syncStates[key]={mode,message}
+  })
+  vm.menuFeeds.push(Vue.markRaw(feed))
+  return feed.ready
+}
+const {monitorPanel,metricHistory}=window.makeKubeMonitor(call)
 const nodePanel={
-  components:{mutationDialog},
+  components:{mutationDialog,metricHistory},
   props:['cluster','initial','startTab'],
   emits:['tabchange','openpod'],
-  data(){return {selected:[],job:null,wide:false,n:this.initial,tab:this.startTab||'pods',query:'',ns:'',mode:'active',pods:[],events:[],usage:null,busy:false,errors:{},seq:0}},
+  data(){return {menuFeeds:[],syncStates:{},selected:[],job:null,wide:false,n:this.initial,tab:this.startTab||'pods',query:'',nsQuery:'',mode:'active',pods:[],events:[],usage:null,busy:false,errors:{},seq:0}},
   computed:{
     meters(){
       return [['cpu','CPU'],['memory','内存'],['pods','活跃 Pod']].map(([key,label])=>{
@@ -114,19 +239,21 @@ const nodePanel={
         return {key,label,value:this.format(key,raw),max:this.format(key,max),pct:Number.isFinite(pct)?+pct.toFixed(1):null}
       })
     },
-    conditions(){return this.n.status.conditions||[]},
+    conditions(){return [...(this.n.status.conditions||[])].sort((a,b)=>Number(this.conditionState(a)==='正常')-Number(this.conditionState(b)==='正常'))},
     facts(){
       return ['系统','架构','内核','运行时','Pod CIDR','创建时间'].map(k=>[k,this.system[k]||'—'])
     },
     ready(){return this.conditions.find(c=>c.type==='Ready')?.status||'Unknown'},
     labels(){return this.n.metadata.labels||{}},
     taints(){return this.n.spec.taints||[]},
-    spaces(){return [...new Set(this.pods.map(p=>p.metadata.namespace))].sort()},
+    sched(){return nodeSched(this.n)},
+    nsTokens(){return this.nsQuery.trim().toLowerCase().split(/[\s,，]+/).filter(Boolean)},
     active(){return this.pods.filter(p=>!['Failed','Succeeded'].includes(p.status?.phase))},
     visible(){
-      return this.pods.filter(p=>(!this.ns||p.metadata.namespace===this.ns)&&
+      const tokens=this.nsTokens
+      return this.pods.filter(p=>(!tokens.length||tokens.every(t=>(p.metadata.namespace||'').toLowerCase().includes(t)))&&
         (this.mode==='all'||(this.mode==='active'?!['Failed','Succeeded'].includes(p.status?.phase):needsAttention(p)))&&
-        [p.metadata.name,p.metadata.namespace,p.status?.podIP,this.owner(p),...p.spec.containers.map(c=>c.image)].join(' ').toLowerCase().includes(this.query.trim().toLowerCase()))
+        podMatch(p,this.query,[p.metadata.namespace,this.owner(p),...p.spec.containers.map(c=>c.image)]))
     },
     system(){
       const s=this.n.status,i=s.nodeInfo||{},m=this.n.metadata
@@ -140,12 +267,18 @@ const nodePanel={
       })
     }
   },
+  watch:{
+    initial(n){this.n=n},
+    nsQuery(){this.selected=[]},
+    mode(){this.selected=[]},
+    query(){this.selected=[]}
+  },
   mounted(){
     this.observer=new ResizeObserver(([entry])=>{this.wide=entry.contentRect.width>=1450})
     this.observer.observe(this.$el)
     this.reload()
   },
-  beforeUnmount(){this.observer.disconnect();this.seq++},
+  beforeUnmount(){stopMenu(this);this.observer.disconnect();this.seq++},
   methods:{
     roles,status,
     canDelete,
@@ -160,26 +293,25 @@ const nodePanel={
       if(v==null)return '—'
       const num=quantity(v)
       if(!Number.isFinite(num))return v
-      if(key==='cpu')return +num.toFixed(3)+' 核'
-      if(['memory','ephemeral-storage'].includes(key))return (num/2**30).toFixed(2)+' GiB'
+      if(key==='cpu')return window.KubeMonitorUtil.cores(num)
+      if(['memory','ephemeral-storage'].includes(key))return window.KubeMonitorUtil.bytes(num)
       return v
     },
     date(v){return v?new Date(v).toLocaleString():'—'},
     owner(p){const o=p.metadata.ownerReferences?.find(x=>x.controller);return o?o.kind+' / '+o.name:'—'},
     async reload(){
+      stopMenu(this)
       const seq=++this.seq,name=this.n.metadata.name
       this.busy=true;this.errors={};this.pods=[];this.events=[];this.usage=null
-      await Promise.all(Object.entries({nodeinfo:'节点信息（保留上次数据）',nodepods:'节点 Pod',nodeevents:'节点事件',nodeusage:'实时用量'}).map(async ([key,title])=>{
-        try{
-          const d=await call(this.cluster,'/'+key,{name})
-          if(seq!==this.seq)return
-          if(key==='nodeinfo')this.n=d
+      await Promise.all(['nodepods','nodeevents','nodeusage'].map(key=>
+        startFeed(this,key,{name},d=>{
+          delete this.errors[key]
           if(key==='nodeusage')this.usage=d.usage
-          if(key==='nodepods')this.pods=d.items.filter(p=>p.spec.nodeName===name)
-          if(key==='nodeevents')this.events=d.items.filter(e=>e.involvedObject?.kind==='Node'&&e.involvedObject.name===name)
+          if(key==='nodepods')this.pods=d.filter(p=>p.spec.nodeName===name)
+          if(key==='nodeevents')this.events=d.filter(e=>e.involvedObject?.kind==='Node'&&e.involvedObject.name===name)
             .sort((a,b)=>this.eventTime(b).localeCompare(this.eventTime(a)))
-        }catch(e){if(seq===this.seq)this.errors[key]=title+' · '+e.message}
-      }))
+        },msg=>this.errors[key]=msg)
+      ))
       if(seq===this.seq)this.busy=false
     },
     eventTime(e){return e.series?.lastObservedTime||e.lastTimestamp||e.eventTime||e.metadata.creationTimestamp}
@@ -193,7 +325,7 @@ const nodePanel={
         <div>{{n.status.addresses?.find(a=>a.type==='InternalIP')?.address}}　·　{{n.status.nodeInfo?.kubeletVersion}}</div>
         <div class="kn-badges">
           <button :class="{bad:ready!=='True'}" @click="tab='health'">{{ready==='True'?'● Ready':ready==='False'?'● NotReady':'状态未知'}}</button>
-          <button :class="{bad:n.spec.unschedulable}" @click="tab='labels'">{{n.spec.unschedulable?'已封锁':'未封锁'}} · {{taints.length}} 污点</button>
+          <button :class="{bad:sched.tone==='bad',soft:sched.tone==='warn'||sched.tone==='soft'}" @click="tab='labels'">{{sched.label}} · {{taints.length}} 污点</button>
         </div>
       </div>
       <button class="kn-dial" v-for="m in meters" :key="m.key" @click="tab=m.key==='pods'?'pods':'system'">
@@ -201,6 +333,7 @@ const nodePanel={
         <span>{{m.label}}<b>{{m.value}}</b><small>/ {{m.max}}</small></span>
       </button>
     </div>
+    <el-alert v-if="Object.values(syncStates).some(s=>s.mode==='retry')" title="节点关联数据同步重试中" type="warning" :closable="false"/>
     <el-alert v-for="msg in errors" :key="msg" :title="msg" type="warning" :closable="false"/>
     <details class="kn-summary" open>
       <summary>节点概况</summary>
@@ -226,7 +359,8 @@ const nodePanel={
         </section>
         <section>
           <header>调度策略 <button @click="goSection('labels')">标签 {{Object.keys(labels).length}} ↗</button></header>
-          <div>{{n.spec.unschedulable?'已封锁':'未封锁'}} · {{taints.length}} 个污点</div>
+          <div><b :class="'kn-sched-'+sched.tone">{{sched.label}}</b> · {{taints.length}} 个污点</div>
+          <small class="kn-sched-detail">{{sched.detail}}</small>
           <div v-for="t in taints" :key="t.key+t.effect">{{t.key}}{{t.value?' = '+t.value:''}}　<b>{{t.effect}}</b></div>
         </section>
       </div>
@@ -235,12 +369,14 @@ const nodePanel={
       <el-tab-pane label="容器组 Pod" name="pods">
         <div class="kn-tools">
           <el-input v-model="query" clearable placeholder="名称、IP、镜像或控制器"/>
-          <el-select v-model="ns" clearable filterable placeholder="全部命名空间"><el-option v-for="s in spaces" :key="s" :value="s"/></el-select>
+          <el-input v-model="nsQuery" class="kn-ns-filter" clearable placeholder="过滤命名空间，如 middleware" aria-label="按关键字过滤命名空间">
+            <template #prefix><span class="kn-ns-prefix">NS</span></template>
+          </el-input>
           <el-radio-group v-model="mode"><el-radio-button label="active">活跃</el-radio-button><el-radio-button label="alerts">异常</el-radio-button><el-radio-button label="all">全部</el-radio-button></el-radio-group>
-          <span v-if="!busy&&!errors.nodepods">{{visible.length}} 个</span>
+          <span v-if="!busy&&!errors.nodepods">{{visible.length}}<template v-if="visible.length!==pods.length"> / {{pods.length}}</template> 个</span>
           <el-button type="danger" plain :disabled="!selected.length" @click="job={action:'delete',targets:selected.slice()}">批量删除 ({{selected.length}})</el-button>
         </div>
-        <el-table v-loading="busy" :data="visible" @selection-change="selected=$event" :empty-text="errors.nodepods?'读取失败':'暂无匹配 Pod'" stripe>
+        <el-table v-loading="busy" :data="visible" row-key="metadata.uid" @selection-change="selected=$event" :empty-text="errors.nodepods?'读取失败':'暂无匹配 Pod'" stripe>
           <el-table-column type="selection" width="42" :selectable="canDelete"/>
           <el-table-column type="expand"><template #default="{row:p}">
             <div class="kn-extra">所属控制器　{{owner(p)}}<p v-for="c in p.spec.containers" :key="c.name">{{c.name}}　{{c.image}}</p>
@@ -251,8 +387,8 @@ const nodePanel={
           </template></el-table-column>
           <el-table-column label="Pod" min-width="225"><template #default="{row:p}"><el-link type="primary" @click="$emit('openpod',p,false)">{{p.metadata.name}}</el-link></template></el-table-column>
           <el-table-column label="命名空间" prop="metadata.namespace" min-width="125" sortable/>
-          <el-table-column v-if="wide" label="所属控制器" min-width="200" show-overflow-tooltip><template #default="{row:p}">{{owner(p)}}</template></el-table-column>
-          <el-table-column v-if="wide" label="容器镜像" min-width="230" show-overflow-tooltip><template #default="{row:p}">{{p.spec.containers.map(c=>c.image).join(', ')}}</template></el-table-column>
+          <el-table-column v-if="wide" label="所属控制器" min-width="200" class-name="infra-overflow"><template #default="{row:p}">{{owner(p)}}</template></el-table-column>
+          <el-table-column v-if="wide" label="容器镜像" min-width="230" class-name="infra-overflow"><template #default="{row:p}">{{p.spec.containers.map(c=>c.image).join(', ')}}</template></el-table-column>
           <el-table-column label="状态" min-width="135"><template #default="{row:p}"><el-tag :type="['Running','Succeeded'].includes(status(p,'pods'))?'success':'warning'">{{p.metadata.deletionTimestamp?'Terminating':status(p,'pods')}}</el-tag></template></el-table-column>
           <el-table-column label="就绪" width="65"><template #default="{row:p}">{{p.status?.containerStatuses?.filter(c=>c.ready).length||0}}/{{p.spec.containers.length}}</template></el-table-column>
           <el-table-column label="重启" width="70"><template #default="{row:p}">{{p.status?.containerStatuses?.reduce((a,c)=>a+c.restartCount,0)||0}}</template></el-table-column>
@@ -262,7 +398,7 @@ const nodePanel={
         <mutation-dialog v-if="job" :cluster="cluster" :job="job" @dismiss="job=null" @changed="reload"/>
       </el-tab-pane>
       <el-tab-pane label="调度与标签" name="labels">
-        <h3>{{n.spec.unschedulable?'不可调度 · 已封锁':'未封锁 · 调度仍受污点、亲和性和资源限制'}}</h3>
+        <h3>{{sched.label}} <small class="kn-sched-detail">{{sched.detail}}</small></h3>
         <h4>污点 · {{taints.length}}</h4>
         <el-table :data="taints" empty-text="无污点">
           <el-table-column prop="key" label="键"/><el-table-column prop="value" label="值"/>
@@ -272,6 +408,7 @@ const nodePanel={
         <h4>标签 · {{Object.keys(labels).length}}</h4>
         <dl><template v-for="(v,k) in labels" :key="k"><dt>{{k}}</dt><dd>{{v||'（空值）'}}</dd></template></dl>
       </el-tab-pane>
+      <el-tab-pane label="历史监控" name="metrics"><metric-history v-if="tab==='metrics'" :cluster="cluster" :resource="n" node/></el-tab-pane>
       <el-tab-pane label="资源与系统" name="system">
         <el-table :data="resources"><el-table-column prop="key" label="资源"/><el-table-column prop="used" label="当前用量"/><el-table-column prop="alloc" label="可分配总量"/><el-table-column prop="capacity" label="容量"/></el-table>
         <dl><template v-for="(v,k) in system" :key="k"><dt>{{k}}</dt><dd>{{v||'—'}}</dd></template></dl>
@@ -297,7 +434,7 @@ function logTimestamp(text){
 const podTerminal={
   props:['cluster','pod','initialContainer'],
   emits:['fullscreen'],
-  data(){return {eye:localStorage.getItem('k8s.log.eye')!=='off',name:this.initialContainer||this.pod.spec.containers[0].name,tail:300,lines:[],queue:[],serial:0,stream:null,
+  data(){return {previous:false,eye:localStorage.getItem('k8s.log.eye')!=='off',name:this.initialContainer||this.pod.spec.containers[0].name,tail:300,lines:[],queue:[],serial:0,stream:null,
     paused:false,reading:false,full:false,query:'',word:'',index:0,state:'连接中',draining:false}},
   computed:{
     held(){return this.paused||this.reading||!!this.word},
@@ -323,11 +460,11 @@ const podTerminal={
     connect(){
       this.stop();this.clear();this.state='连接中'
       const m=this.pod.metadata
-      const args=new URLSearchParams({rev:this.cluster.revision,ns:m.namespace,name:m.name,container:this.name,tail:this.tail})
+      const args=new URLSearchParams({rev:this.cluster.revision,ns:m.namespace,name:m.name,container:this.name,tail:this.tail,previous:this.previous})
       const es=Vue.markRaw(new EventSource('/api/k8s/'+this.cluster.id+'/logs/stream?'+args))
       this.stream=es
       const end=msg=>{if(this.stream===es){this.stop();this.state=msg}}
-      es.addEventListener('connected',()=>{if(this.stream===es)this.state='实时追踪'})
+      es.addEventListener('connected',()=>{if(this.stream===es)this.state=this.previous?'上次退出日志':'实时追踪'})
       es.addEventListener('lines',e=>{
         if(this.stream!==es)return
         for(const raw of JSON.parse(e.data)){
@@ -392,6 +529,7 @@ const podTerminal={
     <div class="kw-log" :class="{'kl-eye':eye}">
       <div class="kc-bar kl-tools">
         <el-select style="width:165px" v-model="name" @change="connect"><el-option v-for="c in [...pod.spec.containers,...(pod.spec.initContainers||[]),...(pod.spec.ephemeralContainers||[])]" :key="c.name" :value="c.name"/></el-select>
+        <el-switch v-model="previous" active-text="上次退出" @change="connect"/>
         <el-select style="width:115px" v-model="tail" @change="connect"><el-option v-for="n in [100,300,500,1000]" :key="n" :label="'最近 '+n+' 行'" :value="n"/></el-select>
         <span :class="{offline:!stream}">{{state}} · {{lines.length}} 行</span>
         <el-input ref="search" style="width:205px" v-model="query" clearable @clear="live" placeholder="Ctrl+F 搜索，回车定位" @keydown.enter.prevent="search()" @keydown.up.prevent="search(-1)" @keydown.down.prevent="search()"/>
@@ -409,23 +547,32 @@ const podTerminal={
     </div>`
 }
 window.ClusterPage = {
-  components:{nodePanel,podTerminal,mutationDialog,containerTerminal:window.K8sContainerTerminal,containerFiles:window.K8sContainerFiles,workPanel:window.makeWorkPanel({call,status,quantity,kinds})},
-  props:{standalone:Number},
+  components:{envView:window.KubeEnvView,monitorPanel,metricHistory,...window.makeKubeTools({call,kinds,status,matches}),nodePanel,podTerminal,mutationDialog,containerTerminal:window.K8sContainerTerminal,containerFiles:window.K8sContainerFiles,workPanel:window.makeWorkPanel({call,status,quantity,kinds,podMatch})},
+  props:{standalone:Number,pageActive:{type:Boolean,default:true}},
   data:()=>({clusters:[],q:'',editing:null,busy:false,active:null,mode:localStorage.k8sMode||'inline',
-    kinds,summary,controllers,captions,storageDetail:null,storageTab:'sc',kind:'home',ns:'default',spaces:[],filter:'',rows:[],cards:{},error:'',loading:false,
-    controller:null,job:null,selected:[],workView:'cards',workFilter:'all',rank:'all',claimFilter:'',inventory:{},order:'name',failures:{},onlyAlerts:false,source:null,detailKind:'',
-    seq:0,nodeView:'split',nodeTab:'pods',nodeDetail:null,detail:null,container:'',logFull:false,execTarget:null,filesTarget:null,win:window.__INFRA_WIN__}),
+    kinds,summary,controllers,captions,monitorReturn:null,storageDetail:null,storageTab:'sc',kind:'home',ns:'default',spaces:[],nsQuery:'',filter:'',rows:[],cards:{},error:'',loading:false,
+    trackId:0,trackInfo:'',pendingOnly:false,tool:null,bookmarks:[],recent:[],controller:null,job:null,selected:[],workView:'cards',workFilter:'all',rank:'all',claimFilter:'',inventory:{},order:'name',failures:{},onlyAlerts:false,source:null,detailKind:'',
+    menuFeeds:[],syncStates:{},seq:0,nodeTab:'pods',nodeDetail:null,detail:null,container:'',logFull:false,execTarget:null,filesTarget:null,win:window.__INFRA_WIN__}),
   computed:{
     visible(){return this.clusters.filter(x=>x.name.toLowerCase().includes(this.q.toLowerCase()))},
-    clusterView(){return ['home','nodes'].includes(this.kind)},
+    clusterView(){return ['home','nodes','monitor'].includes(this.kind)},
     isPod(){return this.kind==='pods'},
+    namespaceOptions(){
+      const available=new Set(this.spaces)
+      const ordered=[...new Set([...this.bookmarks,...this.recent,...this.spaces])].filter(s=>available.has(s))
+      const q=this.nsQuery.trim().toLowerCase()
+      if(!q)return ordered
+      const rank=s=>s===q?0:s.startsWith(q)?1:s.includes(q)?2:3
+      return ordered.filter(s=>subsequenceMatch(s,q)).sort((a,b)=>rank(a)-rank(b))
+    },
     spacesShown(){
-      const list=(this.inventory.namespaces||[]).filter(x=>x.metadata.name.includes(this.filter.trim().toLowerCase()))
+      const q=this.filter.trim().toLowerCase()
+      const list=(this.inventory.namespaces||[]).filter(x=>subsequenceMatch(x.metadata.name,q))
       return list.sort((a,b)=>this.order==='name'?a.metadata.name.localeCompare(b.metadata.name):Date.parse(b.metadata.creationTimestamp)-Date.parse(a.metadata.creationTimestamp))
     },
     ranked(){
       const key=this.rank
-      return key==='all'?this.compute:[...this.compute].sort((a,b)=>(b[key]??-1)-(a[key]??-1))
+      return key==='unready'?this.compute.filter(n=>n.ready!=='Ready'):key==='all'?this.compute:[...this.compute].sort((a,b)=>(b[key]??-1)-(a[key]??-1))
     },
     gauges(){
       const nodes=this.compute
@@ -453,12 +600,12 @@ window.ClusterPage = {
       const metrics=new Map((this.inventory.nodemetrics||[]).map(m=>[m.metadata.name,m.usage]))
       return (this.inventory.nodes||[]).map(node=>{
         const name=node.metadata.name, usage=metrics.get(name),cap=node.status.capacity||{}
-        const fmt=(v,unit)=>Number.isFinite(v)?v.toFixed(2)+unit:'—'
+        const {cores,bytes}=window.KubeMonitorUtil
         const pct=k=>Number.isFinite(quantity(usage?.[k]))&&quantity(cap[k])>0?100*quantity(usage[k])/quantity(cap[k]):null
         return {name,node,ip:this.ip(node),ready:status(node,'nodes'),
           cpuPct:pct('cpu'),memPct:pct('memory'),cpuPctCap:quantity(cap.cpu),memPctCap:quantity(cap.memory),
-          cpu:fmt(quantity(usage?.cpu),'')+' / '+(cap.cpu||'—')+' 核',
-          mem:fmt(quantity(usage?.memory)/2**30,'')+' / '+fmt(quantity(cap.memory)/2**30,' GiB')}
+          cpu:cores(quantity(usage?.cpu))+' / '+cores(quantity(cap.cpu)),
+          mem:bytes(quantity(usage?.memory))+' / '+bytes(quantity(cap.memory))}
       })
     },
     workload(){return controllers.includes(this.kind)},
@@ -471,7 +618,9 @@ window.ClusterPage = {
       if(this.workload&&this.workFilter!=='all'&&this.health(r)!==this.workFilter)return false
       if(this.onlyAlerts&&!needsAttention(r))return false
       if(this.source&&!matches(r,this.source.spec.selector))return false
-      return [this.workload?r.spec.template.spec.containers.map(c=>c.name+' '+c.image).join(' '):'',this.kind==='nodes'?this.ip(r)+' '+roles(r):'',this.kind==='services'?this.svcSearch(r):'',r.metadata.name,r.metadata.namespace,r.message,r.spec?.nodeName,status(r,this.kind)].join(' ').toLowerCase().includes(this.filter.toLowerCase())
+      if(this.isPod)return podMatch(r,this.filter,[r.metadata.namespace,status(r,'pods')])
+      if(this.kind==='configmaps')return [r.metadata.name,...Object.keys(r.data||{}),...Object.keys(r.binaryData||{})].some(s=>s.toLowerCase().includes(this.filter.trim().toLowerCase()))
+      return [this.workload?r.spec.template.spec.containers.map(c=>c.name+' '+c.image).join(' '):'',this.kind==='nodes'?this.ip(r)+' '+roles(r)+' '+(r.spec.taints||[]).map(t=>[t.key,t.value,t.effect].join(' ')).join(' '):'',this.kind==='services'?this.svcSearch(r):'',r.involvedObject?.name,r.reason,r.metadata.name,r.metadata.namespace,r.message,r.spec?.nodeName,status(r,this.kind)].join(' ').toLowerCase().includes(this.filter.toLowerCase())
     })},
     svcSummary(){
       const counts=new Map()
@@ -479,8 +628,19 @@ window.ClusterPage = {
       return [...counts].map(([type,count])=>({type,count})).sort((a,b)=>b.count-a.count)
     }
   },
+  watch:{
+    pageActive(value){
+      if(!this.active)return
+      if(value)this.refresh()
+      else{
+        stopMenu(this)
+        this.seq++;this.trackId++
+        this.detail=this.execTarget=this.filesTarget=this.job=this.tool=this.storageDetail=null
+      }
+    },
+    filter(){this.selected=[]},onlyAlerts(){this.selected=[]}},
   mounted(){this.list()},
-  beforeUnmount(){this.seq++;this.logFull=false},
+  beforeUnmount(){stopMenu(this);this.trackId++;this.seq++;this.logFull=false},
   methods:{
     jump(key){
       if(key==='nodes')return this.select('nodes')
@@ -521,6 +681,10 @@ window.ClusterPage = {
         }else this.clusters.forEach(x=>this.test(x))
       }catch(e){ElMessage.error(e.message)}
     },
+    async copyServer(address){
+      try{await navigator.clipboard.writeText(address);ElMessage.success('已复制 API Server 地址')}
+      catch{ElMessage.warning('无法写入剪贴板，请手动复制地址')}
+    },
     async test(x){
       x.info=null;x.failure=''
       try{x.info=await call(x,'/version')}
@@ -556,16 +720,117 @@ window.ClusterPage = {
       }catch(e){ElMessage.error('打开失败：'+e.message)}
     },
     enter(x){
-      this.nodeDetail=null;this.nodeTab='pods';this.claimFilter='';this.active=x;this.ns='default';this.spaces=[];this.select('home')
+      this.pendingOnly=false;this.nodeDetail=null;this.nodeTab='pods';this.claimFilter='';this.active=x;this.bookmarks=(localStorage['kubePins'+x.id]||'').split(',').filter(Boolean);this.recent=(localStorage['kubeRecent'+x.id]||'').split(',').filter(Boolean);this.ns='default';this.spaces=[];this.select('home')
       this.test(x)
     },
     close(){
-      if(this.standalone)return window.__INFRA_WIN__?.close()
-      this.seq++;this.logFull=false;this.active=null;this.detail=null;this.rows=[]
+      this.monitorReturn=null
+      stopMenu(this)
+      if(this.standalone){this.active=null;return window.__INFRA_WIN__?.close()}
+      this.controller=this.storageDetail=null;this.trackId++;this.trackInfo='';this.seq++;this.tool=this.job=this.execTarget=this.filesTarget=null;this.logFull=false;this.active=null;this.detail=null;this.rows=[]
     },
-    select(k){this.controller=null;this.selected=[];this.workFilter='all';this.logFull=false;this.kind=k;this.filter='';this.onlyAlerts=false;this.source=null;this.detail=null;this.refresh()},
+    async track(job){
+      const id=++this.trackId,m=job.targets[0].metadata
+      this.trackInfo='请求已接受 · 正在核对控制器状态'
+      for(let i=0;i<40;i++){
+        await new Promise(resolve=>setTimeout(resolve,3000))
+        if(this.trackId!==id)return
+        try{
+          const r=await call(this.active,'/'+job.kind,{ns:m.namespace,name:m.name})
+          if(this.trackId!==id)return
+          if(r.metadata.uid!==m.uid){this.trackInfo='原对象已重建，停止跟踪';return}
+          const s=r.status||{},target=r.spec.replicas??s.desiredNumberScheduled
+          const updated=s.updatedReplicas??s.updatedNumberScheduled??0,ready=s.readyReplicas??s.numberReady??0
+          const complete=r.metadata.generation>m.generation&&s.observedGeneration>=r.metadata.generation&&updated===target&&ready===target&&(s.availableReplicas??s.numberAvailable??ready)===target&&(s.replicas??s.currentNumberScheduled??0)===target
+          this.trackInfo=m.name+' · '+(complete?'已完成':'正在更新')+' · 已更新 '+updated+' / '+target+' · 就绪 '+ready
+          if(complete){this.refresh();return}
+        }catch(e){if(id===this.trackId)this.trackInfo='状态未知 · '+e.message;return}
+      }
+      if(this.trackId===id)this.trackInfo='等待超时，集群仍可能继续更新，请刷新核对'
+    },
+    pin(name){
+      this.bookmarks=this.bookmarks.includes(name)?this.bookmarks.filter(n=>n!==name):[name,...this.bookmarks]
+      localStorage['kubePins'+this.active.id]=this.bookmarks.join(',')
+    },
+    tools(kind,r,editKey){this.tool={kind,r,editKey}},
+    syncController(next){
+      if(!this.controller)return
+      const i=this.rows.findIndex(r=>r.metadata.uid===this.controller.metadata.uid)
+      if(i>=0)this.rows.splice(i,1,...(next?[next]:[]))
+      this.controller=next
+      if(!next){ElMessage.info('控制器已删除，已返回列表');this.refresh()}
+    },
+    switchMonitor(entering){
+      const root=this.$refs.workspace
+      if(!root||this.monitorTransition||entering===(this.kind==='monitor'))return
+      const update=()=>{
+        if(this.$refs.workspace!==root)return
+        if(entering)this.select('monitor')
+        else this.backFromMonitor()
+        return this.$nextTick()
+      }
+      if(matchMedia('(prefers-reduced-motion: reduce)').matches)return update()
+      if(!document.startViewTransition){
+        update()
+        root.animate?.([{opacity:.65,transform:'scale(.985)'},{opacity:1,transform:'scale(1)'}],
+          {duration:620,easing:'ease-in-out'})
+        return
+      }
+      const html=document.documentElement
+      html.dataset.monitorDirection=entering?'enter':'return'
+      const transition=document.startViewTransition(update)
+      this.monitorTransition=transition
+      transition.ready.catch(()=>{}) // Window resize can skip the animation.
+      const finish=()=>{
+        delete html.dataset.monitorDirection
+        this.monitorTransition=null
+      }
+      transition.finished.then(finish,finish)
+    },
+    select(k){
+      if(k==='monitor'){
+        if(this.kind==='monitor')return
+        this.monitorReturn={kind:this.kind,controller:this.controller,scroll:this.$refs.nav?.scrollTop||0}
+      }else{
+        this.monitorReturn=null
+        this.rows=[];this.workFilter='all';this.filter='';this.onlyAlerts=false;this.source=null
+      }
+      this.selected=[];this.trackId++;this.trackInfo='';this.tool=this.job=this.execTarget=this.filesTarget=this.storageDetail=null
+      this.controller=null;this.logFull=false;this.kind=k;this.detail=null;this.refresh()
+    },
+    backFromMonitor(){
+      const previous=this.monitorReturn
+      this.monitorReturn=null
+      this.kind=previous?.kind||'home'
+      this.controller=previous?.controller||null
+      this.refresh()
+      this.$nextTick(()=>{if(this.$refs.nav)this.$refs.nav.scrollTop=previous?.scroll||0})
+    },
+    syncSpaces(items){
+      this.spaces=items.map(i=>i.metadata.name)
+      const available=new Set(this.spaces)
+      this.recent=this.recent.filter(s=>available.has(s))
+      localStorage['kubeRecent'+this.active.id]=this.recent.join(',')
+    },
+    async namespaceMenu(open){
+      this.nsQuery=''
+      if(!open||this.kind==='home')return
+      const cluster=this.active,seq=this.seq
+      try{
+        const {items}=await call(cluster,'/namespaces')
+        if(this.active===cluster&&seq===this.seq)this.syncSpaces(items)
+      }catch(e){
+        if(this.active===cluster&&seq===this.seq)ElMessage.warning('命名空间刷新失败 · '+e.message)
+      }
+    },
     scope(ns,k='deployments',alerts=false){
-      this.ns=ns||'default';this.select(k);this.onlyAlerts=alerts
+      this.ns=ns||'default'
+      this.nsQuery=''
+      if(this.spaces.includes(this.ns)){
+        this.recent=[this.ns,...this.recent.filter(n=>n!==this.ns)].slice(0,6)
+        localStorage['kubeRecent'+this.active.id]=this.recent.join(',')
+      }
+      this.select(k);this.onlyAlerts=alerts
     },
     showPods(r){
       this.scope(r.metadata.namespace,'pods');this.source=r
@@ -583,57 +848,52 @@ window.ClusterPage = {
     },
     restarts(r){return (r.status?.containerStatuses||[]).reduce((n,c)=>n+c.restartCount,0)},
     async refresh(){
-      const seq=++this.seq, k=this.kind
-      this.error='';this.loading=true;this.rows=[];this.cards={};this.inventory={};this.failures={}
+      stopMenu(this)
+      const seq=++this.seq,k=this.kind
+      if(this.controller||!this.active||!this.pageActive)return
+      if(k==='monitor'){this.loading=false;return}
+      this.error='';this.loading=true;if(k!=='events')this.rows=[];this.cards={};this.inventory={};this.failures={}
       const ns=this.ns||'default'
-      const fetchRows=async key=>{
-        const global=summary.includes(key)
-        const items=(await call(this.active,'/'+key,global?{}:{ns})).items
-        return global?items:items.filter(x=>x.metadata.namespace===ns)
-      }
-      try{
-        if(k==='home'){
-          await Promise.all(summary.map(async key=>{
-            try{
-              const items=await fetchRows(key)
-              if(seq!==this.seq)return
-              this.cards[key]=items.length
-              this.inventory[key]=items
-              if(key==='namespaces')this.spaces=items.map(i=>i.metadata.name)
-
-            }catch(e){
-              if(seq!==this.seq)return
-              this.failures[key]=e.message
-              if(key==='pods')this.onlyAlerts=false
-            }
-          }))
-        }else{
-          const items=await fetchRows(k)
-          if(seq===this.seq){
+      await Promise.all((k==='home'?summary:[k]).map(key=>
+        startFeed(this,key,summary.includes(key)?{}:{ns},items=>{
+          if(k==='home'){
+            delete this.failures[key]
+            this.cards[key]=items.length
+            this.inventory[key]=items
+            if(key==='namespaces')this.syncSpaces(items)
+            if(key==='storageclasses'&&this.storageDetail)this.storageDetail=items.find(r=>r.metadata.uid===this.storageDetail.metadata.uid)||null
+          }else{
+            this.error=''
             this.rows=items
-            if(this.controller)this.controller=items.find(r=>r.metadata.uid===this.controller.metadata.uid)||null
             if(k==='nodes')this.nodeDetail=items.find(r=>r.metadata.name===this.nodeDetail?.metadata.name)||items[0]||null
+            if(this.detail&&this.detailKind===k)this.detail=items.find(r=>r.metadata.uid===this.detail.metadata.uid)||null
           }
-        }
-      }catch(e){if(seq===this.seq)this.error=e.message}
-      finally{if(seq===this.seq)this.loading=false}
+        },msg=>{
+          if(k==='home')this.failures[key]=msg
+          else this.error=msg
+        })
+      ))
+      if(seq===this.seq)this.loading=false
     },
     roles,
-    openNodePod(p,logs){
+
+    openPod(p,logs){
       this.openDetail(p,logs,'pods')
     },
     inspect(r,logs){
-      if(this.workload){this.controller=r;return}
-      if(this.kind==='nodes'){this.nodeView='split';this.nodeDetail=r;return}
+      if(this.kind==='services'){this.tools(this.kind,r);return}
+      if(this.workload){stopMenu(this);this.controller=r;return}
+      if(this.kind==='nodes'){this.nodeDetail=r;return}
       this.openDetail(r,logs,this.kind)
     },
     openDetail(r,logs,kind){
       this.detailKind=kind;this.detail=r;this.container=logs?r.spec.containers[0].name:''
     },
+    running(p,c){return [...(p.status?.containerStatuses||[]),...(p.status?.initContainerStatuses||[]),...(p.status?.ephemeralContainerStatuses||[])].some(x=>x.name===c&&x.state?.running)},
     openExec(pod,container){this.execTarget={key:(pod.metadata.uid||pod.metadata.name)+'-'+container+'-'+Date.now(),pod,container}},
     openFiles(pod,container){this.filesTarget={key:(pod.metadata.uid||pod.metadata.name)+'-'+container+'-'+Date.now(),pod,container}},
     canDelete,
-    change(r,action){this.job={action,targets:[r]}},
+    change(r,action){this.job={action,kind:this.kind,targets:[r]}},
     replicas(r){
       const s=r.status||{}
       return this.kind==='daemonsets'?[s.numberReady||0,s.desiredNumberScheduled??null]:[s.readyReplicas||0,r.spec.replicas??1]
@@ -649,22 +909,42 @@ window.ClusterPage = {
   },
   template:`
   <div class="kc" v-if="!standalone">
-    <div class="kc-bar"><h2>集群连接</h2><el-input v-model="q" clearable placeholder="搜索集群" style="width:220px"/>
+    <div class="kc-bar kc-heading"><h2>集群连接 <small>{{clusters.length}}</small></h2>
+      <el-input v-model="q" clearable placeholder="搜索集群名称" style="width:210px"/>
       <el-button @click="list">刷新</el-button><el-button type="primary" @click="editing={name:'',config:''}">＋ 添加集群</el-button>
     </div>
-    <div class="kc-grid">
-      <article v-for="x in visible" :key="x.id">
-        <div class="kc-bar"><b>☸ {{x.name}}</b><el-tag :type="x.info?'success':x.failure?'danger':'info'">{{x.info?'已连接':x.failure?'连接失败':'检测中'}}</el-tag></div>
-        <p>{{x.info?.version}} {{x.info?.server || x.failure || '正在检测 API Server…'}}</p>
-        <el-dropdown split-button type="primary" @click="openCluster(x,mode)" @command="openCluster(x,$event)">
-          {{mode==='external'?'独立窗口进入':'进入集群'}}
-          <template #dropdown><el-dropdown-menu><el-dropdown-item command="inline">当前窗口全屏打开</el-dropdown-item><el-dropdown-item command="external">独立窗口打开 ↗</el-dropdown-item></el-dropdown-menu></template>
-        </el-dropdown>
-        <el-button link @click="test(x)">测试</el-button>
-        <el-button link @click="editing={...x,config:''}">编辑</el-button>
-        <el-button link type="danger" @click="remove(x)">移除</el-button>
+    <el-empty v-if="q&&!visible.length" description="没有匹配的集群"><el-button @click="q=''">清空搜索</el-button></el-empty>
+    <div v-else class="kc-grid">
+      <article v-for="x in visible" :key="x.id" class="kc-card" @click="!$event.target.closest('button,.el-dropdown,.el-dropdown-menu') && openCluster(x,mode)">
+        <div class="kc-identity">
+          <svg class="kc-wheel" viewBox="0 0 40 40" aria-hidden="true">
+            <path fill="#326ce5" d="M18 1Q20 0 22 1L34 7Q36 8 36.5 10L39.5 23Q40 25 38.5 27L30 38Q29 39 27 39H13Q11 39 10 38L1.5 27Q0 25 .5 23L3.5 10Q4 8 6 7Z"/>
+            <g fill="none" stroke="white" stroke-width="2.3" stroke-linecap="round">
+              <circle cx="20" cy="21" r="11"/>
+              <path v-for="n in 7" :transform="'rotate('+n*360/7+' 20 21)'" d="M20 6V18"/>
+              <circle cx="20" cy="21" r="3"/>
+            </g>
+          </svg>
+          <div><strong><button class="kc-enter" type="button" :aria-label="'进入集群 '+x.name" @click="openCluster(x,mode)">{{x.name}}</button></strong><small>Kubernetes {{x.info?.version}}</small></div>
+          <span class="kc-health" :class="{ok:x.info,fail:x.failure}">{{x.info?'已连接':x.failure?'连接失败':'检测中'}}</span>
+        </div>
+        <div class="kc-endpoint" :class="{fail:x.failure}">
+          <code>{{x.info?.server||x.failure||'正在检测 API Server…'}}</code>
+          <button v-if="x.info" type="button" aria-label="复制 API Server 地址" @click="copyServer(x.info.server)">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M4 13H3V3H13V4"/></svg>
+          </button>
+        </div>
+        <div class="kc-actions">
+          <el-dropdown split-button type="primary" @click="openCluster(x,mode)" @command="openCluster(x,$event)">
+            {{mode==='external'?'独立窗口进入':'进入集群'}}
+            <template #dropdown><el-dropdown-menu><el-dropdown-item command="inline">当前窗口全屏打开</el-dropdown-item><el-dropdown-item command="external">独立窗口打开 ↗</el-dropdown-item></el-dropdown-menu></template>
+          </el-dropdown>
+          <el-button link :disabled="!x.info&&!x.failure" @click="test(x)">测试</el-button>
+          <el-button link @click="editing={...x,config:''}">编辑</el-button>
+          <el-button link type="danger" @click="remove(x)">移除</el-button>
+        </div>
       </article>
-      <button class="kc-add" @click="editing={name:'',config:''}">＋ 添加 Kubernetes 集群</button>
+      <button class="kc-add" @click="editing={name:'',config:''}"><span>＋</span>添加 Kubernetes 集群</button>
     </div>
     <el-dialog v-if="editing" :model-value="true" append-to-body :title="editing.id?'编辑连接':'添加集群'" @close="editing=null" width="560px">
       <div class="kc-form">
@@ -672,7 +952,7 @@ window.ClusterPage = {
         <el-input id="kc-name" v-model="editing.name" placeholder="例如：生产环境" maxlength="60" clearable/>
         <div class="kc-source">
           <label for="kc-config">Kubeconfig</label>
-          <span :title="editing.filename">{{editing.filename}}</span>
+          <span :data-infra-value="editing.filename">{{editing.filename}}</span>
           <input ref="configFile" type="file" hidden @change="importConfig"/>
           <el-button type="primary" plain size="small" @click="$refs.configFile.click()">从文件导入</el-button>
         </div>
@@ -683,28 +963,35 @@ window.ClusterPage = {
     </el-dialog>
   </div>
   <teleport to="body">
-    <div class="kw" v-if="active">
-      <div class="kc-bar kw-top">
+    <div class="kw" ref="workspace" v-if="active&&pageActive">
+      <div v-if="kind!=='monitor'" class="kc-bar kw-top">
         <strong>☸ Kubernetes</strong>
         <b class="kw-fixed">{{active.name}}</b>
         <span v-if="clusterView">全集群</span><span v-else>命名空间 · {{ns}}</span>
         <div style="flex:1;--wails-draggable:drag;height:100%"></div>
+        <small v-if="!controller&&Object.keys(syncStates).length" :data-infra-value="Object.entries(syncStates).filter(([,s])=>s.message).map(([k,s])=>k+' · '+s.message).join(' / ')">
+          <span v-if="Object.values(syncStates).some(s=>s.mode==='retry')" style="color:#b45309">同步重试中</span>
+          <span v-else-if="Object.values(syncStates).some(s=>s.mode==='connecting')">同步中…</span>
+          <span v-else style="color:#047857">● 实时同步</span>
+        </small>
         <el-button :loading="loading" @click="refresh">刷新</el-button>
         <template v-if="!standalone"><button @click="win?.minimise()">─</button><button @click="win?.toggleMaximise()">□</button></template>
-        <button title="退出集群管理" @click="close">✕</button>
+        <button data-infra-tip="退出集群管理" @click="close">✕</button>
       </div>
-      <div class="kw-nav">
+      <div v-if="kind!=='monitor'" class="kw-nav" ref="nav">
         <small>集群管理</small>
         <template v-for="(label,k) in kinds" :key="k">
           <template v-if="k==='deployments'">
             <small class="kns-caption">命名空间 <span v-if="spaces.length">{{spaces.length}}</span></small>
-            <el-select class="kns-select" popper-class="kns-menu" :title="ns" aria-label="搜索或输入命名空间" filterable allow-create default-first-option :model-value="ns" @change="scope($event,clusterView?'deployments':kind)">
+            <el-select class="kns-select" popper-class="kns-menu" aria-label="搜索命名空间" filterable default-first-option
+              :filter-method="q=>nsQuery=q" :no-data-text="nsQuery?'未找到匹配的命名空间':'暂无可选命名空间'" no-match-text="未找到匹配的命名空间"
+              :model-value="ns" @visible-change="namespaceMenu" @change="spaces.includes($event)&&scope($event,clusterView?'deployments':kind)">
               <template #prefix>
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10"/></svg>
               </template>
-              <template #header><div class="kns-head">选择命名空间 <span>输入名称筛选</span></div></template>
-              <el-option v-for="s in spaces" :key="s" :value="s" :label="s">
-                <div class="kns-option" :title="s"><i :style="tint(s)">{{s[0].toUpperCase()}}</i><span>{{s}}</span>
+              <template #header><div class="kns-head">选择命名空间 <span>按顺序输入字符即可匹配</span></div></template>
+              <el-option v-for="s in namespaceOptions" :key="s" :value="s" :label="s">
+                <div class="kns-option"><i :style="tint(s)">{{s[0].toUpperCase()}}</i><span>{{bookmarks.includes(s)?'★ ':''}}{{s}}</span>
                   <svg v-if="s===ns" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m4 10 4 4 8-9"/></svg>
                 </div>
               </el-option>
@@ -714,11 +1001,20 @@ window.ClusterPage = {
           <small v-if="k==='services'">网络与服务</small>
           <small v-if="k==='configmaps'">配置与存储</small>
           <small v-if="k==='events'">命名空间事件</small>
-          <button :class="{selected:kind===k}" @click="select(k)"><i>{{k==='home'?'◈':k==='namespaces'?'▦':k==='events'?'◷':k==='nodes'?'▤':k==='pods'?'⬡':label[0]}}</i>{{label}}</button>
+          <button :class="{selected:kind===k,'kw-monitor-entry':k==='monitor'}" @click="k==='monitor'?switchMonitor(true):select(k)">
+            <template v-if="k==='monitor'">
+              <svg class="kw-pulse" viewBox="0 0 24 24" aria-hidden="true"><path pathLength="1" d="M2 12h5l3-8 4 16 3-8h5"/></svg>
+              {{label}}
+              <svg class="kw-forward" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
+            </template>
+            <template v-else><i>{{k==='home'?'◈':k==='namespaces'?'▦':k==='events'?'◷':k==='nodes'?'▤':k==='pods'?'⬡':label[0]}}</i>{{label}}</template>
+          </button>
         </template>
       </div>
-      <work-panel v-if="controller" :key="seq" :cluster="active" :resource="controller" :kind="kind" @back="controller=null" @change="change" @pod="(p,c)=>{openDetail(p,!!c,'pods');container=c||''}" @exec="openExec" @files="openFiles"/>
-      <div v-show="!controller" class="kw-main" :key="kind">
+      <monitor-panel ref="monitor" :spaces="spaces" v-if="kind==='monitor'" :key="seq" :cluster="active" :standalone="standalone" @back="switchMonitor(false)" @close="close" @openpod="openPod"/>
+      <work-panel @monitor="switchMonitor(true)" @sync="syncController" @track="track" :track-info="trackInfo" @tools="tools" v-if="controller" :key="seq" :cluster="active" :resource="controller" :kind="kind" @back="controller=null;refresh()" @change="change" @pod="(p,c)=>{openDetail(p,!!c,'pods');container=c||''}" @exec="openExec" @files="openFiles"><template #serviceActions="{service,refresh,pods}"><inspector :key="service.metadata.resourceVersion" :inline="pods" :target="{kind:'services',r:service}" :cluster="active" @changed="refresh"/></template></work-panel>
+      <div v-if="kind!=='monitor'" v-show="!controller" class="kw-main" :key="kind">
+        <el-alert v-if="trackInfo" :title="trackInfo" @close="trackId++;trackInfo=''"/>
         <div v-if="kind==='home'" class="kd-hero">
           <div class="kd-title"><small>CLUSTER OVERVIEW</small><h2>{{active.name}}</h2><span>Kubernetes {{active.info?.version}}</span></div>
           <svg class="kd-orbit" viewBox="0 0 240 140" aria-hidden="true">
@@ -738,31 +1034,46 @@ window.ClusterPage = {
           <span v-if="active.info">Kubernetes {{active.info.version}}</span>
         </div>
         <div class="kc-bar"><h2>{{kind==='home'?'命名空间':kinds[kind]}} <small>{{kind==='home'?spacesShown.length:results.length}}</small></h2>
+          <el-button v-if="kind==='nodes'&&nodeDetail" @click="tools('nodes',nodeDetail)">节点维护 · {{nodeDetail.metadata.name}}</el-button>
           <el-button v-if="isPod" type="danger" plain :disabled="!selected.length" @click="job={action:'delete',targets:selected.slice()}">批量删除 ({{selected.length}})</el-button>
           <el-radio-group v-if="workload" v-model="workView"><el-radio-button label="cards">卡片</el-radio-button><el-radio-button label="table">列表</el-radio-button></el-radio-group>
           <el-switch v-if="kind==='pods'" v-model="onlyAlerts" active-text="只看异常 Pod"/>
-          <el-radio-group v-if="kind==='nodes'" v-model="nodeView"><el-radio-button label="split">分栏详情</el-radio-button><el-radio-button label="table">列表对比</el-radio-button></el-radio-group>
-          <el-input style="width:220px" clearable v-model="filter" :placeholder="kind==='home'?'筛选命名空间':workload?'搜索名称、容器或镜像':kind==='services'?'搜索名称、类型、IP 或端口':'搜索名称、节点或状态'"/>
+
+          <el-input style="width:220px" clearable v-model="filter" :placeholder="kind==='home'?'筛选命名空间':workload?'搜索名称、容器或镜像':kind==='configmaps'?'搜索配置名或键名':kind==='services'?'搜索名称、类型、IP 或端口':'搜索名称、节点或状态'"/>
           <el-radio-group v-if="kind==='home'" v-model="order" size="small"><el-radio-button label="name">名称 ↑</el-radio-button><el-radio-button label="date">创建时间 ↓</el-radio-button></el-radio-group>
         </div>
         <el-alert v-for="(msg,key) in failures"  :key="key" type="warning" :closable="false" :title="captions[key]+' · '+msg"/>
         <el-tag v-if="source" closable @close="source=null">匹配 {{source.metadata.name}} 的标签选择器</el-tag>
         <template v-if="kind==='home'">
+          <div class="ko ko-toolbar kd-shortcuts">
+            <strong>我的收藏</strong>
+            <small v-if="!bookmarks.length">点击命名空间卡片右上角的 ☆ 即可收藏</small>
+            <template v-for="(group,index) in [bookmarks.filter(n=>spaces.includes(n)),recent.filter(n=>spaces.includes(n)&&!bookmarks.includes(n))]" :key="index">
+              <strong v-if="index && group.length">最近访问</strong>
+              <div class="kd-shortcut" v-for="name in group" :key="name">
+                <button :data-infra-tip="name" @click="scope(name)">{{name}}</button>
+                <button class="kd-star" :aria-pressed="bookmarks.includes(name)" :data-infra-tip="(bookmarks.includes(name)?'取消收藏 ':'收藏 ')+name" @click="pin(name)">{{bookmarks.includes(name)?'★':'☆'}}</button>
+              </div>
+            </template>
+          </div>
           <transition-group tag="div" name="ks" class="kd-spaces">
-            <button v-for="{metadata:m,status:s} in spacesShown" :key="m.name" :style="tint(m.name)" :class="{chosen:m.name===ns}" @click="scope(m.name)">
+            <div class="kd-space" v-for="{metadata:m,status:s} in spacesShown" :key="m.name" :style="tint(m.name)">
+            <button class="kd-enter" :class="{chosen:m.name===ns}" @click="scope(m.name)">
               <strong><i>{{m.name[0].toUpperCase()}}</i>{{m.name}}</strong>
               <small>{{new Date(m.creationTimestamp).toLocaleString()}}</small>
               <span :class="{live:s.phase==='Active'}">{{s.phase}} <b v-if="m.name===ns">✓ 当前</b></span>
             </button>
+            <button class="kd-star" :aria-pressed="bookmarks.includes(m.name)" :data-infra-tip="(bookmarks.includes(m.name)?'取消收藏 ':'收藏 ')+m.name" @click="pin(m.name)">{{bookmarks.includes(m.name)?'★':'☆'}}</button>
+            </div>
             <small key="_empty" v-if="!spacesShown.length">{{loading?'正在加载…':'没有匹配的命名空间'}}</small>
           </transition-group>
           <div class="kd-grid" style="margin-top:16px">
             <section ref="compute" tabindex="-1">
               <header>计算资源 <small>就绪 {{compute.filter(g=>g.ready==='Ready').length}} / {{cards.nodes??'—'}}</small>
                 <button @click="select('nodes')">节点信息 ↗</button></header>
-              <el-radio-group v-model="rank" size="small"><el-radio-button label="all">默认顺序</el-radio-button><el-radio-button label="cpuPct">CPU ↓</el-radio-button><el-radio-button label="memPct">内存 ↓</el-radio-button></el-radio-group>
+              <el-radio-group v-model="rank" size="small"><el-radio-button label="unready">未就绪</el-radio-button><el-radio-button label="all">默认顺序</el-radio-button><el-radio-button label="cpuPct">CPU ↓</el-radio-button><el-radio-button label="memPct">内存 ↓</el-radio-button></el-radio-group>
               <transition-group tag="div" name="ks" class="kd-items">
-                <button v-for="g in ranked" :key="g.name" @click="nodeView='split';nodeDetail=g.node;select('nodes')">
+                <button v-for="g in ranked" :key="g.name" @click="nodeDetail=g.node;select('nodes')">
                   <strong>{{g.name}}</strong><span>{{g.ip}} · {{g.ready}}</span>
                   <span>CPU　<b>{{g.cpu}}</b></span>
                   <i class="kd-meter"><em :style="{width:Math.min(g.cpuPct||0,100)+'%'}"></em></i>
@@ -788,8 +1099,8 @@ window.ClusterPage = {
                   <p v-if="cards.storageclasses===0">暂无存储类</p>
                 </el-tab-pane>
                 <el-tab-pane :label="'存储卷声明 PVC · '+(cards.clusterclaims??'—')" name="pvc">
-                  <el-tag v-if="claimFilter" closable @close="claimFilter=''">{{claimFilter}}</el-tag>
-                  <div class="kd-items"><button v-for="c in (inventory.clusterclaims||[]).filter(x=>!claimFilter||(x.spec.storageClassName||'未指定')===claimFilter)" :key="c.metadata.uid" @click="scope(c.metadata.namespace,'persistentvolumeclaims');inspect(c,false)">
+                  <el-switch v-model="pendingOnly" active-text="仅 Pending"/> <el-tag v-if="claimFilter" closable @close="claimFilter=''">{{claimFilter}}</el-tag>
+                  <div class="kd-items"><button v-for="c in (inventory.clusterclaims||[]).filter(x=>(!pendingOnly||x.status?.phase==='Pending')&&(!claimFilter||(x.spec.storageClassName||'未指定')===claimFilter))" :key="c.metadata.uid" @click="scope(c.metadata.namespace,'persistentvolumeclaims');inspect(c,false)">
                     <strong>{{c.metadata.name}}</strong><span>{{c.metadata.namespace}} · {{c.spec.storageClassName||'未指定存储类'}}</span>
                     <span>{{c.status.capacity?.storage||c.spec.resources?.requests?.storage}} · {{c.status.phase}}</span>
                   </button></div>
@@ -802,17 +1113,17 @@ window.ClusterPage = {
         <div v-if="workload" class="km-filters">
           <button v-for="f in workStats" :key="f.key" :class="[f.key,{chosen:workFilter===f.key}]" @click="workFilter=f.key">{{f.label}} <b>{{f.count}}</b></button>
         </div>
-        <el-alert v-if="error" :title="error" type="error" :closable="false"/>
-        <div v-else-if="kind==='nodes'&&nodeView==='split'" class="kn-layout" v-loading="loading">
+        <el-alert v-if="error" :title="error" type="error" :closable="false"><el-button @click="refresh">重试</el-button></el-alert>
+        <div v-else-if="kind==='nodes'" class="kn-layout" v-loading="loading">
           <div class="kn-list">
             <button v-for="r in results" :key="r.metadata.name" :class="{current:r.metadata.name===nodeDetail?.metadata.name}" @click="nodeDetail=r">
               <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="8" rx="2"/><rect x="3" y="13" width="18" height="8" rx="2"/><path d="M6 7h3M6 17h3M16 7h2M16 17h2"/></svg>
               <span><b>{{r.metadata.name}}</b><small>{{ip(r)}} · {{roles(r)}}</small></span>
-              <i :title="status(r,'nodes')" :class="{down:status(r,'nodes')!=='Ready'}"></i>
+              <i :data-infra-value="status(r,'nodes')" :class="{down:status(r,'nodes')!=='Ready'}"></i>
             </button>
             <el-empty v-if="!results.length&&!loading" description="无匹配节点"/>
           </div>
-          <node-panel v-if="nodeDetail&&!loading" :key="nodeDetail.metadata.name" :start-tab="nodeTab" :cluster="active" :initial="nodeDetail" @tabchange="nodeTab=$event" @openpod="openNodePod"/>
+          <node-panel v-if="nodeDetail&&!loading" :key="nodeDetail.metadata.name" :start-tab="nodeTab" :cluster="active" :initial="nodeDetail" @tabchange="nodeTab=$event" @openpod="openPod"/>
         </div>
         <section v-else-if="workload&&workView==='cards'" class="km-cards" v-loading="loading">
           <article v-for="r in results" :key="r.metadata.uid" :class="health(r)" role="button" tabindex="0" :aria-label="kinds[kind]+' '+r.metadata.name" @click="inspect(r,false)" @keydown.enter.prevent="inspect(r,false)" @keydown.space.prevent="inspect(r,false)">
@@ -821,7 +1132,7 @@ window.ClusterPage = {
             </header>
             <div class="km-meta">{{r.metadata.namespace}} · {{r.spec.strategy?.type||r.spec.updateStrategy?.type||kinds[kind]}} · {{new Date(r.metadata.creationTimestamp).toLocaleDateString()}}</div>
             <div class="km-ready">就绪副本 <i><em :style="{width:progress(r)+'%'}"></em></i><b>{{replicas(r)[0]}} / {{replicas(r)[1]??'—'}}</b></div>
-            <div class="km-images"><div v-for="c in r.spec.template.spec.containers" :key="c.name"><b :title="c.name">{{c.name}}</b><code :title="c.image">{{c.image}}</code></div></div>
+            <div class="km-images"><div v-for="c in r.spec.template.spec.containers" :key="c.name"><b :data-infra-value="c.name">{{c.name}}</b><code :data-infra-value="c.image">{{c.image}}</code></div></div>
           </article>
           <el-empty v-if="!loading&&!results.length" description="暂无匹配的工作负载"/>
         </section>
@@ -866,18 +1177,11 @@ window.ClusterPage = {
           </div>
           <el-empty v-if="!loading&&!results.length" description="暂无匹配的 Service"/>
         </section>
-        <el-table v-else-if="kind!=='home'" v-loading="loading" :data="results" @selection-change="selected=$event" empty-text="暂无匹配资源">
+        <resource-board v-else-if="['jobs','cronjobs','events','secrets','configmaps','persistentvolumeclaims','ingresses'].includes(kind)" :key="ns+kind" :kind="kind" :rows="results" :query="filter" :cluster="active" @open="tools" @refresh="refresh" v-loading="loading"/>
+        <el-table v-else-if="kind!=='home'" v-loading="loading" :data="results" row-key="metadata.uid" @selection-change="selected=$event" empty-text="暂无匹配资源">
           <el-table-column v-if="isPod" type="selection" width="46" :selectable="canDelete"/>
           <el-table-column label="名称" min-width="200"><template #default="{row:r}"><el-link type="primary" @click="inspect(r,false)">{{r.metadata.name}}</el-link></template></el-table-column>
-          <el-table-column v-if="kind!=='nodes'" label="命名空间" prop="metadata.namespace"/>
-          <template v-if="kind==='nodes'">
-            <el-table-column label="角色 / 调度" min-width="156"><template #default="{row:r}">{{roles(r)}}<br><el-tag size="small" :type="r.spec.unschedulable?'warning':'info'">{{r.spec.unschedulable?'不可调度':'未封锁'}} · {{r.spec.taints?.length||0}} 污点</el-tag></template></el-table-column>
-            <el-table-column label="内部 IP" min-width="130"><template #default="{row:r}">{{ip(r)}}</template></el-table-column>
-            <el-table-column label="CPU 核" prop="status.capacity.cpu"/>
-            <el-table-column label="内存 GiB"><template #default="{row:r}">{{(quantity(r.status.capacity.memory)/2**30).toFixed(1)}}</template></el-table-column>
-            <el-table-column label="Kubelet" prop="status.nodeInfo.kubeletVersion" min-width="120"/>
-            <el-table-column label="操作系统" prop="status.nodeInfo.osImage" min-width="140"/>
-          </template>
+          <el-table-column label="命名空间" prop="metadata.namespace"/>
           <el-table-column v-if="kind==='persistentvolumeclaims'" label="存储类" prop="spec.storageClassName"/>
           <el-table-column v-if="kind==='persistentvolumeclaims'" label="容量" prop="status.capacity.storage"/>
           <el-table-column v-if="kind==='events'" label="关联对象" prop="involvedObject.name"/>
@@ -899,7 +1203,8 @@ window.ClusterPage = {
     </div>
   </teleport>
 
-  <mutation-dialog v-if="job" :cluster="active" :job="job" @dismiss="job=null" @changed="refresh"/>
+  <inspector @workload="(k,r)=>{select(k);inspect(r,false)}" @service="openDetail($event,false,'services')" v-if="tool" :target="tool" :cluster="active" @pod="openDetail($event,false,'pods')" @close="tool=null" @changed="refresh"/>
+  <mutation-dialog @track="track" v-if="job" :cluster="active" :job="job" @dismiss="job=null" @changed="refresh"/>
   <el-drawer v-if="storageDetail" :model-value="true" append-to-body size="55%" :title="storageDetail.metadata.name" @close="storageDetail=null">
     <div class="kw-info">
       <b>存储驱动</b><span>{{storageDetail.provisioner}}</span>
@@ -913,6 +1218,7 @@ window.ClusterPage = {
   <el-drawer v-if="detail" :model-value="true" append-to-body :size="logFull?'100%':'65%'" :close-on-press-escape="!logFull" :title="[detail.metadata.namespace,detail.metadata.name].filter(Boolean).join(' / ')" @close="logFull=false;detail=null">
     <pod-terminal v-if="container" :initial-container="container" :cluster="active" :pod="detail" @fullscreen="logFull=$event"/>
     <template v-else>
+      <metric-history v-if="detailKind==='pods'" :cluster="active" :resource="detail" :key="detail.metadata.uid"/>
       <div v-if="detailKind==='services'" class="kw-info">
         <b>资源类型</b><span><span class="km-svc-type" :class="'svc-'+svcType(detail).toLowerCase()">{{svcType(detail)}}</span><span v-if="detail.spec.clusterIP==='None'" class="km-svc-type svc-headless">Headless</span></span>
         <b>创建时间</b><span>{{new Date(detail.metadata.creationTimestamp).toLocaleString()}}</span>
@@ -937,17 +1243,19 @@ window.ClusterPage = {
         <b>创建时间</b><span>{{new Date(detail.metadata.creationTimestamp).toLocaleString()}}</span>
         <b>状态 / 信息</b><span>{{status(detail,detailKind)}}</span>
         <b>标签</b><div><el-tag v-for="(v,k) in detail.metadata.labels" :key="k">{{k}} = {{v}}</el-tag></div>
-        <template v-if="detailKind==='pods'"><b>节点</b><span>{{detail.spec.nodeName}}</span><b>Pod IP</b><span>{{detail.status?.podIP}}</span></template>
+        <template v-if="detailKind==='pods'"><b>就绪检查</b><div><p v-for="c in detail.status?.conditions">{{c.type}} · {{c.status}}　{{c.reason}} {{c.message}}</p></div><b>节点</b><span>{{detail.spec.nodeName}}</span><b>Pod IP</b><span>{{detail.status?.podIP}}</span></template>
         <template v-if="detailKind==='pods'||controllers.includes(detailKind)">
           <template v-if="detailKind==='pods'">
             <b>容器</b>
             <div class="kc-pod-containers">
-              <div v-for="c in detail.spec.containers" :key="c.name" class="kc-pod-container">
-                <span class="kc-pod-cid"><b>{{c.name}}</b><code :title="c.image">{{c.image}}</code></span>
+              <div v-for="c in [...detail.spec.containers,...(detail.spec.initContainers||[]),...(detail.spec.ephemeralContainers||[])]" :key="c.name" class="kc-pod-container">
+                <span class="kc-pod-cid"><b>{{c.name}} · {{detail.spec.initContainers?.includes(c)?'初始化容器':detail.spec.ephemeralContainers?.includes(c)?'临时容器':'普通容器'}}</b>
+                  <small v-for="st in [...(detail.status?.containerStatuses||[]),...(detail.status?.initContainerStatuses||[]),...(detail.status?.ephemeralContainerStatuses||[])].filter(x=>x.name===c.name)">{{st.state.waiting?.reason||st.state.terminated?.reason||(st.ready?'就绪':'未就绪')}} · 重启 {{st.restartCount}}　{{st.lastState?.terminated?.reason||''}} {{st.lastState?.terminated?.exitCode??''}}</small><code :data-infra-value="c.image">{{c.image}}</code></span>
                 <span class="kc-pod-cbtns">
+                  <env-view :key="detail.metadata.uid" :container="c" :owner="detail.metadata.name"/>
                   <el-button size="small" @click="openDetail(detail,true,'pods');container=c.name">日志</el-button>
-                  <el-button size="small" type="primary" plain @click="openExec(detail,c.name)">终端</el-button>
-                  <el-button size="small" @click="openFiles(detail,c.name)">文件</el-button>
+                  <el-button size="small" type="primary" plain :disabled="!running(detail,c.name)" @click="openExec(detail,c.name)">终端</el-button>
+                  <el-button size="small" :disabled="!running(detail,c.name)" @click="openFiles(detail,c.name)">文件</el-button>
                 </span>
               </div>
             </div>

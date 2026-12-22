@@ -82,12 +82,12 @@ window.TemplatesPage = {
       <div class="tpl-card-grid">
         <div v-for="t in filtered" :key="t.id" class="tpl-card" @click="openView(t)">
           <div class="tpl-card-head">
-            <strong class="tpl-card-name" :title="t.name">{{t.name}}</strong>
+            <strong class="tpl-card-name" :data-infra-value="t.name">{{t.name}}</strong>
             <div class="tpl-card-badges">
-              <span v-if="t.target==='k8s'" class="tpl-badge k8s" title="在 K8s 控制面生成清单并 apply">K8s</span>
+              <span v-if="t.target==='k8s'" class="tpl-badge k8s" data-infra-tip="在 K8s 控制面生成清单并 apply">K8s</span>
               <span v-if="t.is_builtin" class="tpl-badge builtin">内置</span>
               <span v-else class="tpl-badge custom">自定义</span>
-              <span class="tpl-badge cat" :title="'分类：' + (t.category || '未分类')">{{t.category || '未分类'}}</span>
+              <span class="tpl-badge cat" :data-infra-tip="'分类：' + (t.category || '未分类')">{{t.category || '未分类'}}</span>
             </div>
           </div>
           <div class="tpl-card-desc">{{t.description || '暂无描述'}}</div>

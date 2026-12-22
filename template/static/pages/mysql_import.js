@@ -20,7 +20,7 @@ window.MySQLImport = {
     <div class="mysql-transfer-form" :class="{'is-locked': busy}">
       <div class="mysql-transfer-row">
         <span class="mysql-transfer-label">SQL 文件</span>
-        <span class="mysql-transfer-path mono" :title="source">{{ source || '未选择' }}</span>
+        <span class="mysql-transfer-path mono" :data-infra-value="source">{{ source || '未选择' }}</span>
         <el-button size="small" :disabled="busy" @click="pickSource">选择文件</el-button>
       </div>
 

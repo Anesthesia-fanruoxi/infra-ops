@@ -25,7 +25,7 @@ window.MySQLAICatalog = {
       <div v-for="g in groups" :key="g.name" class="mysql-catalog-db">
         <div class="mysql-catalog-db-head" @click="toggleDb(g.name)">
           <span class="mysql-caret">{{ openDbs[g.name] === false ? '▸' : '▾' }}</span>
-          <span class="mysql-catalog-db-name" :title="g.name">{{ g.name }}</span>
+          <span class="mysql-catalog-db-name" :data-infra-value="g.name">{{ g.name }}</span>
           <span class="mysql-tb-count">{{ g.tables.length }} 张表</span>
         </div>
         <div v-if="openDbs[g.name] !== false" class="mysql-catalog-tables">
@@ -34,8 +34,8 @@ window.MySQLAICatalog = {
             @click="toggleTable(g.name, t.table_name)">
             <div class="mysql-catalog-table-row">
               <span class="mysql-tb-icon base">T</span>
-              <span class="mysql-catalog-tname mono" :title="t.table_name">{{ t.table_name }}</span>
-              <span class="mysql-catalog-purpose" :title="t.purpose">{{ t.purpose || '（无归纳说明）' }}</span>
+              <span class="mysql-catalog-tname mono" :data-infra-value="t.table_name">{{ t.table_name }}</span>
+              <span class="mysql-catalog-purpose" :data-infra-value="t.purpose">{{ t.purpose || '（无归纳说明）' }}</span>
             </div>
             <div v-if="expanded[g.name + '.' + t.table_name]" class="mysql-catalog-cols">
               <div v-for="c in t.columns" :key="c.name" class="mysql-catalog-col">

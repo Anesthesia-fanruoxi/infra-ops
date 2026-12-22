@@ -10,12 +10,16 @@ import (
 	"infra-ops/common/crypto"
 	"infra-ops/common/resp"
 	"infra-ops/store"
+	"infra-ops/store/setting"
 	"regexp"
 	"strings"
 	"time"
 )
 
-type handler struct{ key *crypto.Service }
+type handler struct {
+	key      *crypto.Service
+	settings *setting.SettingsRepo
+}
 type cluster struct {
 	ID       int64  `json:"id"`
 	Name     string `json:"name"`
@@ -23,21 +27,58 @@ type cluster struct {
 }
 
 func revision(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
-func Register(g *gin.RouterGroup, key *crypto.Service) {
-	h := handler{key}
+func Register(g *gin.RouterGroup, key *crypto.Service, settingsRepo ...*setting.SettingsRepo) {
+	var settings *setting.SettingsRepo
+	if len(settingsRepo) > 0 {
+		settings = settingsRepo[0]
+	}
+	h := handler{key: key, settings: settings}
 	g.GET("", wrap(h.list))
 	g.POST("", wrap(h.save))
 	g.DELETE("/:id", wrap(h.remove))
 	g.DELETE("/:id/pods/:ns/:name", wrap(h.deletePod))
 	g.GET("/:id/:kind", wrap(h.resource))
 	g.GET("/:id/:kind/stream", h.stream)
+	g.GET("/:id/monitor/metrics", wrap(h.monitorMetrics))
+	g.GET("/:id/monitor/trends", wrap(h.monitorTrends))
+	g.GET("/:id/monitor/series", wrap(h.monitorSeries))
+	g.POST("/:id/monitor/storageclass", wrap(h.createMonitorSC))
+	g.GET("/:id/monitor/preflight", wrap(h.monitorEnvironment))
+	g.GET("/:id/monitor/suite", wrap(h.monitorSuite))
+	g.POST("/:id/monitor/images/project", wrap(h.monitorImageProject))
+	g.POST("/:id/monitor/images/prompt", wrap(h.monitorImagePrompt))
+	g.GET("/:id/monitor/images/ai/status", wrap(h.monitorImageAIStatus))
+	g.POST("/:id/monitor/images/ai", h.monitorImageAIMigrate)
+	g.GET("/:id/monitor/alerts", wrap(h.monitorAlerts))
+	g.POST("/:id/monitor/alerts/silence", wrap(h.monitorSilenceCreate))
+	g.DELETE("/:id/monitor/silences/:sid", wrap(h.monitorSilenceDelete))
+	g.GET("/:id/monitor/rules", wrap(h.monitorRules))
+	g.POST("/:id/monitor/rules", wrap(h.monitorRuleSave))
+	g.POST("/:id/monitor/rules/preview", wrap(h.monitorRulePreview))
+	g.POST("/:id/monitor/rules/validate", wrap(h.monitorRulePreview))
+	g.POST("/:id/monitor/rules/batch", wrap(h.monitorRuleBatch))
+	g.GET("/:id/monitor/rules/ai", wrap(h.monitorRuleAI))
+	g.POST("/:id/monitor/rules/ai/config", wrap(h.monitorRuleAIConfig))
+	g.POST("/:id/monitor/rules/ai/run", wrap(h.monitorRuleAIRun))
+	g.DELETE("/:id/monitor/rules/:rid", wrap(h.monitorRuleDelete))
+	g.GET("/:id/monitor/channels", wrap(h.monitorChannels))
+	g.POST("/:id/monitor/channels", wrap(h.monitorChannelSave))
+	g.POST("/:id/monitor/channels/test", wrap(h.monitorChannelTest))
+	g.DELETE("/:id/monitor/channels/:cid", wrap(h.monitorChannelDelete))
+	g.GET("/:id/monitor/notifications", wrap(h.monitorNotifications))
+	g.GET("/:id/monitor/upgrade", wrap(h.monitorUpgrade))
+	g.POST("/:id/monitor/upgrade", wrap(h.monitorUpgrade))
+	g.POST("/:id/monitor/install", wrap(h.installMonitoring))
+	g.GET("/:id/monitor/install/status", wrap(h.monitorInstallStatus))
+	g.POST("/:id/monitor/uninstall", wrap(h.uninstallMonitoring))
+	g.POST("/:id/operations/:action", wrap(h.operation))
 	g.POST("/:id/exec/input", wrap(h.execInput))
 	g.POST("/:id/exec/resize", wrap(h.execResize))
 	g.POST("/:id/files/write", wrap(h.fileWrite))
 	g.POST("/:id/files/mkdir", wrap(h.fileMkdir))
 	g.POST("/:id/files/rename", wrap(h.fileRename))
 	g.POST("/:id/files/delete", wrap(h.fileDelete))
-	g.PATCH("/:id/deployments/:ns/:name/:action", wrap(h.resource))
+	g.PATCH("/:id/:kind/:ns/:name/:action", wrap(h.resource))
 }
 func (h handler) deletePod(c *gin.Context) (any, error) {
 	ns, name, uid := c.Param("ns"), c.Param("name"), c.Query("uid")
@@ -52,7 +93,11 @@ func (h handler) deletePod(c *gin.Context) (any, error) {
 	body, _ := json.Marshal(gin.H{"kind": "DeleteOptions", "apiVersion": "v1", "preconditions": gin.H{"uid": uid}})
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
 	defer cancel()
-	stream, err := v.openMethod(ctx, "DELETE", "/api/v1/namespaces/"+ns+"/pods/"+name, string(body))
+	path := "/api/v1/namespaces/" + ns + "/pods/" + name
+	if c.Query("preview") == "true" {
+		path += "?dryRun=All"
+	}
+	stream, err := v.openMethod(ctx, "DELETE", path, string(body))
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +204,7 @@ func version(c *gin.Context, v connection) (any, error) {
 }
 
 var valid = regexp.MustCompile("^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$")
-var paths = map[string]string{"replicasets": "/apis/apps/v1", "controllerrevisions": "/apis/apps/v1", "persistentvolumeclaims": "/api/v1", "podmetrics": "/apis/metrics.k8s.io/v1beta1", "configmaps": "/api/v1", "secrets": "/api/v1", "pods": "/api/v1", "events": "/api/v1", "services": "/api/v1", "deployments": "/apis/apps/v1", "statefulsets": "/apis/apps/v1", "daemonsets": "/apis/apps/v1", "jobs": "/apis/batch/v1", "cronjobs": "/apis/batch/v1", "ingresses": "/apis/networking.k8s.io/v1"}
+var paths = map[string]string{"endpointslices": "/apis/discovery.k8s.io/v1", "horizontalpodautoscalers": "/apis/autoscaling/v2", "poddisruptionbudgets": "/apis/policy/v1", "replicasets": "/apis/apps/v1", "controllerrevisions": "/apis/apps/v1", "persistentvolumeclaims": "/api/v1", "podmetrics": "/apis/metrics.k8s.io/v1beta1", "configmaps": "/api/v1", "secrets": "/api/v1", "pods": "/api/v1", "events": "/api/v1", "services": "/api/v1", "deployments": "/apis/apps/v1", "statefulsets": "/apis/apps/v1", "daemonsets": "/apis/apps/v1", "jobs": "/apis/batch/v1", "cronjobs": "/apis/batch/v1", "ingresses": "/apis/networking.k8s.io/v1"}
 
 var clusterPaths = map[string]string{
 	"nodes":          "/api/v1/nodes",
@@ -175,6 +220,12 @@ func (h handler) resource(c *gin.Context) (any, error) {
 		return nil, e
 	}
 	kind, ns, name := c.Param("kind"), c.Query("ns"), c.Query("name")
+	if kind == "monitorimages" {
+		return v.monitorImages(c.Request.Context())
+	}
+	if kind == "vmhistory" {
+		return v.vmHistory(c.Request.Context(), ns, name, c.Query("minutes"), c.Query("scope"), c.Query("incident"))
+	}
 	if kind == "version" {
 		return version(c, v)
 	}
@@ -186,7 +237,10 @@ func (h handler) resource(c *gin.Context) (any, error) {
 	}
 	patch := c.Request.Method == "PATCH"
 	if patch {
-		kind = "deployments"
+		kind = c.Param("kind")
+		if kind != "deployments" && kind != "statefulsets" && kind != "daemonsets" {
+			return nil, errors.New("该资源类型不支持变更操作")
+		}
 		ns = c.Param("ns")
 		name = c.Param("name")
 	}
@@ -227,6 +281,19 @@ func (h handler) resource(c *gin.Context) (any, error) {
 		}
 		path += "/" + kind
 	}
+	if !patch && !logs && !global && name != "" {
+		if !valid.MatchString(name) || kind == "secrets" {
+			return nil, errors.New("资源名称或类型无效")
+		}
+		path += "/" + name
+	}
+	if kind == "events" && name == "" && c.Query("podUID") != "" {
+		uid := c.Query("podUID")
+		if !valid.MatchString(uid) {
+			return nil, errors.New("Pod UID 无效")
+		}
+		path += "?fieldSelector=involvedObject.uid%3D" + uid
+	}
 	body := ""
 	if patch || logs {
 		if !valid.MatchString(name) || ns == "" {
@@ -238,19 +305,43 @@ func (h handler) resource(c *gin.Context) (any, error) {
 			if !valid.MatchString(container) {
 				return nil, errors.New("容器名无效")
 			}
-			b, e := v.request(c.Request.Context(), path+"/log?tailLines=300&limitBytes=1048576&container="+container, "")
+			logPath := path + "/log?tailLines=300&limitBytes=1048576&container=" + container
+			if c.Query("previous") == "true" {
+				logPath += "&previous=true&timestamps=true"
+			}
+			b, e := v.request(c.Request.Context(), logPath, "")
 			return string(b), e
 		}
 		var in struct {
+			ImageChange
 			Replicas *int
 			Version  string
+			Revision *int64
+			UID      string
+			Preview  bool
 		}
 		if c.ShouldBindJSON(&in) != nil || in.Version == "" {
 			return nil, errors.New("缺少资源版本")
 		}
+		action := c.Param("action")
+		if action == "image" {
+			return true, v.replaceImage(c.Request.Context(), path, in.UID, in.Version, in.ImageChange, in.Preview)
+		}
+		if action == "rollback" {
+			if in.Revision == nil || *in.Revision <= 0 {
+				return nil, errors.New("缺少要切换到的历史版本号")
+			}
+			if e := rollbackWorkload(c.Request.Context(), v, kind, ns, name, *in.Revision, in.Version, in.UID, in.Preview); e != nil {
+				return nil, e
+			}
+			return true, nil
+		}
 		spec := gin.H{}
-		switch c.Param("action") {
+		switch action {
 		case "scale":
+			if kind == "daemonsets" {
+				return nil, errors.New("DaemonSet 不支持副本数调整")
+			}
 			if in.Replicas == nil || *in.Replicas < 0 {
 				return nil, errors.New("副本数无效")
 			}
@@ -260,7 +351,14 @@ func (h handler) resource(c *gin.Context) (any, error) {
 		default:
 			return nil, errors.New("操作无效")
 		}
-		data, _ := json.Marshal(gin.H{"metadata": gin.H{"resourceVersion": in.Version}, "spec": spec})
+		meta := gin.H{"resourceVersion": in.Version}
+		if in.UID != "" {
+			meta["uid"] = in.UID
+		}
+		if in.Preview {
+			path += "?dryRun=All"
+		}
+		data, _ := json.Marshal(gin.H{"metadata": meta, "spec": spec})
 		body = string(data)
 	}
 	b, e := v.request(c.Request.Context(), path, body)
@@ -274,16 +372,20 @@ func (h handler) resource(c *gin.Context) (any, error) {
 		return nil, errors.New("集群返回格式错误")
 	}
 	if kind == "secrets" {
-		// 仅返回白名单元数据，注解也可能包含完整 Secret。
+		// 返回 Secret 键值与类型供界面查看；注解可能包含完整 Secret，仍不返回。
 		var list struct {
+			Metadata struct {
+				ResourceVersion string `json:"resourceVersion"`
+			} `json:"metadata"`
 			Items []struct {
 				Metadata struct {
 					Name      string `json:"name"`
 					Namespace string `json:"namespace"`
 					Created   string `json:"creationTimestamp"`
+					UID       string `json:"uid"`
 				}
-				Type string
-				Data map[string]json.RawMessage
+				Type string            `json:"type"`
+				Data map[string]string `json:"data"`
 			}
 		}
 		if err := json.Unmarshal(b, &list); err != nil {
@@ -291,9 +393,9 @@ func (h handler) resource(c *gin.Context) (any, error) {
 		}
 		items := make([]gin.H, 0, len(list.Items))
 		for _, s := range list.Items {
-			items = append(items, gin.H{"metadata": s.Metadata, "type": s.Type, "keyCount": len(s.Data)})
+			items = append(items, gin.H{"metadata": s.Metadata, "type": s.Type, "keyCount": len(s.Data), "data": s.Data})
 		}
-		return gin.H{"items": items}, nil
+		return gin.H{"items": items, "metadata": list.Metadata}, nil
 	}
 	return json.RawMessage(b), nil
 }

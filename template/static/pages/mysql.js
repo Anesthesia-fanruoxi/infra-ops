@@ -1,6 +1,6 @@
 // MySQL 工具页面：连接列表（表格 / 卡片）+ 新增编辑抽屉 + 工作台容器。
 window.MySQLPage = {
-  props: ['page', 'versionData'],
+  props: ['page', 'versionData', 'pageActive'],
   components: { 'mysql-workbench': window.MySQLWorkbench, 'mysql-logs': window.MySQLLogs },
   template: `
 <div>
@@ -27,8 +27,8 @@ window.MySQLPage = {
           </div>
           <div class="header-extra">
             <el-radio-group v-model="viewMode" size="small" class="hosts-view-switch">
-              <el-radio-button label="table">表格</el-radio-button>
               <el-radio-button label="card">卡片</el-radio-button>
+              <el-radio-button label="table">表格</el-radio-button>
             </el-radio-group>
             <el-button text :loading="pinging" @click="loadConns"><el-icon style="margin-right:4px"><Refresh /></el-icon>刷新</el-button>
             <el-button text @click="gotoSettings"><el-icon style="margin-right:4px"><Setting /></el-icon>AI 设置</el-button>
@@ -42,7 +42,7 @@ window.MySQLPage = {
             <el-table-column label="连接" min-width="230">
               <template #default="{row}">
                 <div><span style="font-weight:600">{{row.name}}</span>
-                  <span v-if="row.ssh_host_name" class="action-badge info" style="margin-left:7px;font-size:10.5px">隧道</span></div>
+                  <span v-if="tunnelName(row)" class="action-badge info" style="margin-left:7px;font-size:10.5px">隧道</span></div>
                 <div class="mono" style="font-size:12px;color:#9CA3AF">{{row.username}}@{{row.host}}:{{row.port}}<span v-if="row.default_schema">/{{row.default_schema}}</span></div>
               </template>
             </el-table-column>
@@ -50,13 +50,13 @@ window.MySQLPage = {
               <template #default="{row}"><span class="tool-status" :class="stClass(row._st)"><span class="st-dot"></span>{{row._testing ? '探测中' : stText(row._st)}}</span></template>
             </el-table-column>
             <el-table-column label="默认模式" width="100">
-              <template #default="{row}"><span class="action-badge" :class="row.read_only ? 'credential' : 'other'" title="打开工作台时的初始模式，进去后可切换">{{row.read_only ? '只读' : '可写'}}</span></template>
+              <template #default="{row}"><span class="action-badge" :class="row.read_only ? 'credential' : 'other'" data-infra-tip="打开工作台时的初始模式，进去后可切换">{{row.read_only ? '只读' : '可写'}}</span></template>
             </el-table-column>
             <el-table-column label="跳板机" width="130">
-              <template #default="{row}"><span style="color:#6B7280">{{row.ssh_host_name || '直连'}}</span></template>
+              <template #default="{row}"><span style="color:#6B7280">{{tunnelName(row) || '直连'}}</span></template>
             </el-table-column>
             <el-table-column label="备注" min-width="120">
-              <template #default="{row}"><span :title="row.remark" style="color:#6B7280">{{row.remark || '-'}}</span></template>
+              <template #default="{row}"><span :data-infra-value="row.remark" style="color:#6B7280">{{row.remark || '-'}}</span></template>
             </el-table-column>
             <el-table-column label="更新时间" width="158">
               <template #default="{row}"><span class="mono" style="font-size:12.5px;color:#6B7280">{{row.updated_at||'-'}}</span></template>
@@ -80,18 +80,18 @@ window.MySQLPage = {
             <header class="tool-card-head">
               <div class="tool-card-icon">MY</div>
               <div class="tool-card-idbox">
-                <h3 class="tool-card-name" :title="row.name">{{row.name}}</h3>
-                <div class="tool-card-endpoint mono" :title="row.host">{{row.username}}@{{row.host}}:{{row.port}}</div>
+                <h3 class="tool-card-name" :data-infra-value="row.name">{{row.name}}</h3>
+                <div class="tool-card-endpoint mono" :data-infra-value="row.host">{{row.username}}@{{row.host}}:{{row.port}}</div>
                 <span class="tool-status" :class="stClass(row._st)"><span class="st-dot"></span>{{row._testing ? '探测中' : stText(row._st)}}</span>
               </div>
-              <el-button text class="host-card-more" @click.stop="openForm(row)" title="编辑">···</el-button>
+              <el-button text class="host-card-more" @click.stop="openForm(row)" data-infra-tip="编辑">···</el-button>
             </header>
             <div class="tool-card-meta">
-              <span class="action-badge" :class="row.read_only ? 'credential' : 'other'" title="打开工作台时的初始模式，进去后可切换">默认{{row.read_only ? '只读' : '可写'}}</span>
-              <span v-if="row.ssh_host_name" class="action-badge info">经 {{row.ssh_host_name}}</span>
+              <span class="action-badge" :class="row.read_only ? 'credential' : 'other'" data-infra-tip="打开工作台时的初始模式，进去后可切换">默认{{row.read_only ? '只读' : '可写'}}</span>
+              <span v-if="tunnelName(row)" class="action-badge info">经 {{tunnelName(row)}}</span>
               <span v-if="row.default_schema" class="tool-card-user mono">{{row.default_schema}}</span>
             </div>
-            <div class="tool-card-remark" v-if="row.remark" :title="row.remark">{{row.remark}}</div>
+            <div class="tool-card-remark" v-if="row.remark" :data-infra-value="row.remark">{{row.remark}}</div>
             <footer class="tool-card-actions">
               <button type="button" class="hca-btn" @click="testConn(row)" :disabled="row._testing">{{row._testing?'测试中…':'测试'}}</button>
               <button type="button" class="hca-btn" @click="openForm(row)">编辑</button>
@@ -128,7 +128,7 @@ window.MySQLPage = {
           </el-form-item>
         </div>
         <el-form-item label="SSH 跳板机">
-          <el-select v-model="form.ssh_host_id" clearable placeholder="不选 = 直连数据库" style="width:100%">
+          <el-select v-model="form.ssh_host_id" @visible-change="open => open && loadHosts()" clearable placeholder="不选 = 直连数据库" style="width:100%">
             <el-option v-for="h in hosts" :key="h.id" :label="hostLabel(h) + '（' + h.ip + '）'" :value="h.id" />
           </el-select>
           <div class="mysql-form-hint">复用「主机管理」里的主机与凭据建立隧道，数据库地址填跳板机可达的内网地址。</div>
@@ -159,7 +159,7 @@ window.MySQLPage = {
   data() {
     return {
       conns: [], loadingConn: false, pg: 1, total: 0, pinging: false,
-      viewMode: localStorage.getItem('mysql-view-mode') || 'table',
+      viewMode: localStorage.getItem('mysql-view-mode') || 'card',
       dialog: false, form: {}, saving: false,
       logsDialog: false, logsTab: 'sql', logsConn: null,
       current: null, hosts: []
@@ -168,7 +168,7 @@ window.MySQLPage = {
   computed: {
     onlineCount() { return this.conns.filter(c => c._st === 1).length }
   },
-  watch: { viewMode(v) { localStorage.setItem('mysql-view-mode', v) } },
+  watch: { pageActive(active) { if (active) this.loadHosts() }, viewMode(v) { localStorage.setItem('mysql-view-mode', v) } },
   mounted() { this.loadConns(); this.loadHosts() },
   methods: {
     hostLabel(h) { return window.hostDisplayName ? window.hostDisplayName(h) : (h?.name || '') },
@@ -180,11 +180,15 @@ window.MySQLPage = {
       } catch (e) { /* 拦截器已提示 */ } finally { this.loadingConn = false }
     },
     // 跳板机候选来自「主机管理」，列表不做分页
-    async loadHosts() {
-      try {
-        const r = await api.get('/hosts', { params: { all: 1 } })
-        if (r.code === 0) this.hosts = r.data?.list || []
-      } catch (e) { /* 静默：无主机时下拉为空 */ }
+    loadHosts() {
+      return queryList(this, '/hosts', { all: 1 }, rows => {
+        this.hosts = rows
+        if (this.current) this.current.ssh_host_name = this.tunnelName(this.current)
+      })
+    },
+    tunnelName(conn) {
+      const host = this.hosts.find(h => h.id === conn.ssh_host_id)
+      return host ? this.hostLabel(host) : conn.ssh_host_name
     },
     async pingAll() {
       this.pinging = true
@@ -197,6 +201,7 @@ window.MySQLPage = {
     stText(s) { return s === 1 ? '在线' : s === 0 ? '不可用' : '未验证' },
     stClass(s) { return s === 1 ? 'ok' : s === 0 ? 'fail' : 'idle' },
     openForm(row) {
+      this.loadHosts()
       this.form = row
         ? { id: row.id, name: row.name, host: row.host, port: row.port || 3306, username: row.username || '', password: '', default_schema: row.default_schema || '', charset: row.charset || 'utf8mb4', read_only: !!row.read_only, ssh_host_id: row.ssh_host_id || null, remark: row.remark, has_password: row.has_password }
         : { name: '', host: '', port: 3306, username: 'root', password: '', default_schema: '', charset: 'utf8mb4', read_only: true, ssh_host_id: null, remark: '' }
@@ -209,10 +214,13 @@ window.MySQLPage = {
       try {
         const d = { ...this.form, ssh_host_id: this.form.ssh_host_id || 0 }
         if (!d.password) delete d.password
-        if (this.form.id) await api.put('/mysql/' + this.form.id, d)
-        else await api.post('/mysql', d)
+        const r = this.form.id
+          ? await api.put('/mysql/' + this.form.id, d)
+          : await api.post('/mysql', d)
+        if (r.code !== 0) { ElMessage.error(r.message || '保存失败'); return }
+        if (!this.form.id) this.pg = 1
         this.dialog = false
-        this.loadConns()
+        await this.loadConns()
       } catch (e) { /* 拦截器已提示 */ } finally { this.saving = false }
     },
     delConn(row) {
@@ -228,7 +236,7 @@ window.MySQLPage = {
         else ElMessage.error(r.message)
       } catch (e) { /* 拦截器已提示 */ } finally { row._testing = false }
     },
-    enter(row) { this.current = row },
+    enter(row) { row.ssh_host_name = this.tunnelName(row); this.current = row },
     // ---- AI 接入配置 ----
     // AI 配置是平台级的，统一在「设置」页维护；这里只负责跳过去。
     // 配置变更通过全局事件通知（AI 面板内部监听），不走 props 逐层透传——

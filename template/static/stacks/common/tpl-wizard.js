@@ -150,7 +150,7 @@
             <div v-for="h in opPlan.hosts" :key="h.host_ip" class="stk-plan-preview-row">
               <span class="mono stk-plan-preview-ip">{{h.host_ip}}</span>
               <div class="stk-plan-preview-chips">
-                <span v-for="(r, i) in h.roles" :key="i" class="stk-plan-chip" :class="[r.source==='manual' ? 'is-manual' : 'is-auto', roleTextClass(r)]" :title="r.source==='manual' ? '手动指定' : '自动分配'">{{r.label}}</span>
+                <span v-for="(r, i) in h.roles" :key="i" class="stk-plan-chip" :class="[r.source==='manual' ? 'is-manual' : 'is-auto', roleTextClass(r)]" :data-infra-value="r.source==='manual' ? '手动指定' : '自动分配'">{{r.label}}</span>
                 <span v-if="!(h.roles||[]).length" class="faint">—</span>
               </div>
             </div>

@@ -17,7 +17,7 @@ window.EsFieldsPanel = {
   <el-input v-model="kw" placeholder="过滤字段..." clearable size="small" />
   <div class="es-fields-list">
     <div v-for="f in filtered" :key="f.path" class="es-field-item" :class="{'is-sel': f.path===selected}"
-         :title="f.path" @click="$emit('select', f.path)">
+         :data-infra-tip="f.path" @click="$emit('select', f.path)">
       <span class="es-field-name mono">{{f.path}}</span>
       <span class="es-field-type" :class="typeClass(f)">{{(f.types||[]).join('/')}}</span>
     </div>

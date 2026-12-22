@@ -20,7 +20,7 @@ window.MySQLWorkbench = {
       <div class="reg-whd-name">
         <span class="title">{{ conn.name }}</span>
         <span class="action-badge host">MySQL</span>
-        <span v-if="conn.ssh_host_name" class="action-badge info" :title="'经跳板机 ' + conn.ssh_host_name + ' 转发'">隧道</span>
+        <span v-if="conn.ssh_host_name" class="action-badge info" :data-infra-tip="'经跳板机 ' + conn.ssh_host_name + ' 转发'">隧道</span>
       </div>
       <div class="mono reg-whd-url">{{ conn.username }}@{{ conn.host }}:{{ conn.port }}<span v-if="conn.default_schema">/{{ conn.default_schema }}</span></div>
     </div>
@@ -46,15 +46,15 @@ window.MySQLWorkbench = {
         <!-- 选中执行：有选中段时按钮文案与旁边提示一起变，避免「以为跑了整段」。
              提示只留「已选 N 行」——「只执行选中」由按钮文案说，两处都写会把工具栏撑长 -->
         <span v-if="hasSelection" class="mysql-sel-tip"
-          :title="'编辑器里选中了 ' + selLines + ' 行，本次只执行这一段'">已选 {{ selLines }} 行</span>
+          :data-infra-tip="'编辑器里选中了 ' + selLines + ' 行，本次只执行这一段'">已选 {{ selLines }} 行</span>
         <el-button text :disabled="running" @click="openImport"><el-icon style="margin-right:4px"><Upload /></el-icon>导入</el-button>
         <el-button text :disabled="running || !sql.trim()" @click="openExport"><el-icon style="margin-right:4px"><Download /></el-icon>导出</el-button>
         <!-- 执行中才出现：不设客户端超时，跑多久由 MySQL 决定，等不下去就点「取消执行」 -->
-        <span v-if="running" class="mysql-run-tip" title="执行没有超时限制，可以随时取消">执行中 {{ runElapsed }}s</span>
+        <span v-if="running" class="mysql-run-tip" data-infra-tip="执行没有超时限制，可以随时取消">执行中 {{ runElapsed }}s</span>
         <el-button v-if="running" text type="danger" :loading="canceling" @click="cancelSql()">取消执行</el-button>
         <!-- mousedown.prevent：点执行时别把焦点从编辑器抢走，否则选区高亮消失，看起来像「选中丢了」 -->
         <el-button type="primary" :loading="running" @mousedown.prevent @click="runSql(false)"
-          title="执行不设超时，跑多久由 MySQL 决定；中途可点「取消执行」">{{ runLabel }}<span class="mysql-kbd">Ctrl+Enter</span></el-button>
+          data-infra-tip="执行不设超时，跑多久由 MySQL 决定；中途可点「取消执行」">{{ runLabel }}<span class="mysql-kbd">Ctrl+Enter</span></el-button>
       </div>
       <textarea ref="editor" class="mysql-editor" v-model="sql" spellcheck="false"
         :style="editorStyle"
@@ -64,7 +64,7 @@ window.MySQLWorkbench = {
       <!-- 高度拖拽条：原生右下角手柄换到输入框底边这一条（hover/拖动变蓝），
            上下拖动改编辑器高度，两端各留 10%（见 editorLimits） -->
       <div class="mysql-splitter" :class="{ 'is-dragging': resizing }"
-        title="拖动调整编辑器高度（结果区与编辑器各至少留 10%）"
+        data-infra-tip="拖动调整编辑器高度（结果区与编辑器各至少留 10%）"
         @mousedown="startResize"></div>
 
       <div class="mysql-tabs">

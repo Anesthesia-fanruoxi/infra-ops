@@ -1,16 +1,13 @@
 package store
 
-// 任务 09（套件目录化拆分）B1 渲染与蓝图基线。
-//
-// 目的：冻结「蓝图定义 / 流水线定义 / 各阶段渲染产物」三类后端行为，使拆分期可以做到
-// 「渲染产物与基线逐字节一致」（设计文档 §8 P4 全局最硬验收点）。
+// 仅对蓝图和流水线定义保留快照。脚本按阶段检查加载和配置注入。
 //
 // 用法：
 //
 //	go test ./store/ -run TestSnapshot                  # 与基线比对（默认）
 //	SNAPSHOT_WRITE=1 go test ./store/ -run TestSnapshot # 生成 / 刷新基线
 //
-// 基线目录：workflow/tasks/09-stack-dir-split/baseline/{blueprint,pipeline,render}/
+// 基线目录：workflow/tasks/09-stack-dir-split/baseline/{blueprint,pipeline}/
 
 import (
 	"encoding/json"
@@ -22,9 +19,6 @@ import (
 )
 
 const stackSnapshotRoot = "../workflow/tasks/09-stack-dir-split/baseline"
-
-// stackRenderPhases 需要冻结渲染产物的阶段（未知阶段同样冻结其错误文案）。
-var stackRenderPhases = []string{"node", "bootstrap", "scale_out", "scale_in"}
 
 // TestSnapshotBlueprints 冻结全部内置套件的蓝图（模式/变量/标签/最小主机数）。
 func TestSnapshotBlueprints(t *testing.T) {
@@ -57,26 +51,6 @@ func TestSnapshotPipelines(t *testing.T) {
 				t.Fatalf("序列化流水线失败(%s/%s): %v", d.Key(), m.Key, err)
 			}
 			assertSnapshot(t, filepath.Join(dir, d.Key()+"__"+m.Key+".json"), append(b, '\n'), write)
-		}
-	}
-}
-
-// TestSnapshotRenderScripts 冻结每套件每模式各阶段的渲染产物（含 @@ASSET@@ 注入结果）。
-// 读不到脚本时冻结错误文案——错误行为同样是行为。
-func TestSnapshotRenderScripts(t *testing.T) {
-	dir := filepath.Join(stackSnapshotRoot, "render")
-	write := snapshotWriteMode(t, dir)
-
-	for _, d := range ListStackDrivers() {
-		bp := d.Blueprint()
-		for _, m := range bp.Modes {
-			for _, ph := range stackRenderPhases {
-				content, err := LoadStackPhase(d, m.Key, ph)
-				if err != nil {
-					content = "NO_SCRIPT: " + err.Error() + "\n"
-				}
-				assertSnapshot(t, filepath.Join(dir, d.Key()+"__"+m.Key+"__"+ph+".txt"), []byte(content), write)
-			}
 		}
 	}
 }

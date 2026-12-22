@@ -25,7 +25,7 @@ window.MySQLAI = {
       本次消耗 <b>{{ fmtNum(usage.total_tokens) }}</b> tokens（输入 {{ fmtNum(usage.prompt_tokens) }} · 输出 {{ fmtNum(usage.completion_tokens) }}）<span v-if="used"> · 参考 {{ used }} 张表作上下文</span> · 耗时 {{ fmtMs(usage.elapsed_ms) }}<span v-if="usage.source === 'estimated'"> · 接口未返回用量，按字符估算</span>
     </span>
     <span class="mysql-ai-spacer"></span>
-    <span class="mysql-ai-model mono" v-if="cfg.enabled && cfg.model" :title="cfg.base_url">{{ cfg.model }}</span>
+    <span class="mysql-ai-model mono" v-if="cfg.enabled && cfg.model" :data-infra-value="cfg.base_url">{{ cfg.model }}</span>
     <el-button text size="small" @click="$emit('open-logs')"><el-icon style="margin-right:4px"><Tickets /></el-icon>调用记录</el-button>
     <el-button text size="small" @click="$emit('open-config')"><el-icon style="margin-right:4px"><Setting /></el-icon>AI 设置</el-button>
   </div>
@@ -47,14 +47,14 @@ window.MySQLAI = {
       <b :class="catalogCount ? 'is-ok' : 'is-empty'">{{ catalogCount }} 张表</b>
       <!-- 一次性授权：打开后这一次生成会读每表最多 10 行样例，发出去就自动关回 -->
       <span class="mysql-ai-sample" :class="{ 'is-on': allowSample }"
-        title="开启后，本次生成会读取每张表最多 10 行样例（用于看清取值格式，如状态码、日期写法）；只能用一次，发出请求后自动关闭">
+        data-infra-tip="开启后，本次生成会读取每张表最多 10 行样例（用于看清取值格式，如状态码、日期写法）；只能用一次，发出请求后自动关闭">
         <el-switch v-model="allowSample" size="small" />
         <span class="mysql-ai-sample-label">允许采样</span>
       </span>
       <span class="mysql-ai-spacer"></span>
-      <el-button size="small" text :disabled="!db" title="勾选要生成目录的库；表结构没变会自动跳过，不重复花 token" @click="openGenDialog('gen')">生成</el-button>
-      <el-button size="small" text :disabled="!db" v-if="catalogCount" title="强制重新归纳（结构没变也重新生成）" @click="openGenDialog('rebuild')">重建</el-button>
-      <el-button size="small" text title="勾选要生成目录的库（默认全选非系统库），表结构没变的自动跳过；生成后 AI 可直接写跨库查询"
+      <el-button size="small" text :disabled="!db" data-infra-tip="勾选要生成目录的库；表结构没变会自动跳过，不重复花 token" @click="openGenDialog('gen')">生成</el-button>
+      <el-button size="small" text :disabled="!db" v-if="catalogCount" data-infra-tip="强制重新归纳（结构没变也重新生成）" @click="openGenDialog('rebuild')">重建</el-button>
+      <el-button size="small" text data-infra-tip="勾选要生成目录的库（默认全选非系统库），表结构没变的自动跳过；生成后 AI 可直接写跨库查询"
         @click="openGenDialog('batch')">批量生成</el-button>
       <el-button size="small" text @click="catalogOpen = true">浏览目录</el-button>
     </div>
@@ -199,7 +199,7 @@ window.MySQLAI = {
           <span class="mysql-ai-gen-record-meta" v-if="r.total_tokens">tokens {{ fmtNum(r.total_tokens) }}<i class="mysql-ai-gen-record-est" v-if="r.estimated">估</i></span>
           <span class="mysql-ai-gen-record-meta">{{ fmtMs(r.elapsed_ms) }}</span>
           <span class="mysql-ai-spacer"></span>
-          <span class="mysql-ai-gen-record-state" :title="r.message || null">{{ r.status === 'ok' ? '成功' : '失败' }}</span>
+          <span class="mysql-ai-gen-record-state" :data-infra-value="r.message || null">{{ r.status === 'ok' ? '成功' : '失败' }}</span>
         </div>
       </div>
     </div>

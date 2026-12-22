@@ -1,0 +1,912 @@
+<!doctype html><meta charset="utf-8"><base href="../template/static/">
+<style>*,*::before,*::after{transition:none!important;animation:none!important}</style>
+<link rel="stylesheet" href="vendor/element-plus.css"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="pages/k8s.css"><link rel="stylesheet" href="pages/k8s-monitor.css">
+<script src="vendor/echarts.min.js"></script><script src="vendor/vue.global.prod.js"></script><script src="vendor/element-plus.min.js"></script>
+<script src="infra-tip.js"></script>
+<script src="pages/k8s-container.js"></script>
+<script src="pages/k8s-monitor-chart.js"></script><script src="pages/k8s-monitor-panels.js"></script><script src="pages/k8s-monitor-alerts.js"></script><script src="pages/k8s-monitor-suite.js"></script><script src="pages/k8s-monitor.js"></script>
+<script src="pages/k8s-controller.js"></script><script src="pages/k8s-tools.js"></script><script src="pages/k8s.js"></script>
+<output>pending</output><div id="app"></div>
+<script>
+const {ElMessage,ElMessageBox}=ElementPlus
+const out=document.querySelector('output'),errors=[]
+window.onerror=msg=>out.textContent=msg
+const cluster={name:'mock',id:1,revision:'test'}
+const item={metadata:{uid:'a',namespace:'default',name:'demo',resourceVersion:'1',labels:{app:'demo'},creationTimestamp:new Date().toISOString()},
+spec:{ports:[{port:80}],containers:[{name:'app',image:'demo:v1'}],selector:{app:'demo'},rules:[{host:'test',http:{paths:[{path:'/',backend:{service:{name:'demo',port:{number:80}}}}]}}],template:{metadata:{labels:{app:'demo'}},spec:{containers:[{name:'app',image:'registry.example:5000/team/demo:v1@sha256:'+'a'.repeat(64)}]}},replicas:2,resources:{requests:{storage:'2Gi'}},updateStrategy:{type:'RollingUpdate'},volumes:[]},
+status:{phase:'Bound',readyReplicas:1,nodeInfo:{},addresses:[],capacity:{cpu:'1',memory:'4Gi'},allocatable:{},conditions:[]},data:{'demo.yaml':'test: true'},involvedObject:{kind:'Pod',name:'demo',uid:'a'}}
+let vmKind='',testingFeeds=true
+const live=new Set()
+let monitorReport
+let cardsReady=false
+window.EventSource=class {
+  constructor(url){this.namespace=new URLSearchParams(url.split('?')[1]).get('namespace');this.view=new URLSearchParams(url.split('?')[1]).get('view');this.key=new URLSearchParams(url.split('?')[1]).get('resource');live.add(this)}
+  addEventListener(name,fn){this[name]=fn;if(name==='connected')fn()
+    if(name==='report'&&monitorReport)queueMicrotask(()=>pushMonitor(this))}
+  close(){live.delete(this)}
+}
+async function pushMonitor(feed){
+  const view=feed.view
+  const metrics=['overview','namespaces','nodes','workloads','containers','disk','pvc','network','topology','overcommit'].includes(view)?(await window.api({url:'fixture',params:{view}})).data:null
+  feed.report({data:JSON.stringify({...monitorReport,view,metrics,namespace:feed.namespace})})
+}
+const topologyBasicData={mode:'basic',flowSource:'',flowLabel:'',flowKind:'',flowUnit:'',notice:'未检测到 Istio / Cilium Hubble 调用级指标；当前展示工作负载流量与节点分布。',summary:{mode:'basic',namespaces:1,workloads:2,pods:2,nodes:1,entities:3,edges:2,rxBps:1536,txBps:2048,flowTotal:0,flowUnit:''},nodes:[{id:'wl:default/web',namespace:'default',name:'web',kind:'Deployment',role:'workload',pods:1,rxBps:1024,txBps:2048,trafficBps:3072,nodeList:['node-a']},{id:'wl:default/cron',namespace:'default',name:'cron',kind:'Pod',role:'workload',pods:1,rxBps:512,txBps:0,trafficBps:512,nodeList:['node-a']},{id:'k8s:node-a',namespace:'',name:'node-a',kind:'Node',role:'node',pods:2,rxBps:1536,txBps:2048,trafficBps:3584}],edges:[{source:'wl:default/web',target:'k8s:node-a',value:3072,unit:'B/s',kind:'placement'},{source:'wl:default/cron',target:'k8s:node-a',value:512,unit:'B/s',kind:'placement'}],namespaces:[{name:'default',workloads:2,pods:2,rxBps:1536,txBps:2048,totalBps:3584}],warnings:[]}
+const topologyFlowData={mode:'flow',flowSource:'istio',flowLabel:'Istio 服务调用',flowKind:'L7 HTTP / gRPC',flowUnit:'req/s',notice:'',summary:{mode:'flow',namespaces:1,workloads:2,pods:2,nodes:1,entities:2,edges:1,rxBps:1536,txBps:2048,flowTotal:14,flowUnit:'req/s'},nodes:[{id:'wl:default/web',namespace:'default',name:'web',kind:'Deployment',role:'workload',pods:1,rxBps:1024,txBps:2048,trafficBps:3072,flowValue:14,flowIn:0,flowOut:14,flowUnit:'req/s',edgeCount:1,nodeList:['node-a']},{id:'wl:default/api',namespace:'default',name:'api',kind:'Deployment',role:'workload',pods:1,rxBps:512,txBps:1024,trafficBps:1536,flowValue:14,flowIn:14,flowOut:0,flowUnit:'req/s',edgeCount:1,nodeList:['node-b']}],edges:[{source:'wl:default/web',target:'wl:default/api',value:14,unit:'req/s',kind:'HTTP',errors:0.5,bytes:4096,protocol:'HTTP/1.1'}],namespaces:[{name:'default',workloads:2,pods:2,rxBps:1536,txBps:3072,totalBps:4608}],warnings:[]}
+let topologyData=topologyBasicData
+const requests=[]
+let aiEnabled=false
+const aiStreams=[]
+window.__INFRA_SSE__={post(url,body,handlers){
+ aiStreams.push({url:url,body:body,handlers:handlers})
+ setTimeout(()=>{
+   try{
+     handlers.onOpen?.()
+     handlers.onEvent?.('log',JSON.stringify({text:'并发拉取镜像（2 项，最多 4 并发）'}))
+     handlers.onEvent?.('log',JSON.stringify({text:'✓ 目标镜像已全部在私有仓库可检索'}))
+     const reg=(body.registry||'').replace(/^https?:\/\//,'').replace(/\/+$/,'')
+     const images=body.upgradeTargets||{vmsingle:reg+'/victoria-metrics:v1.159.0',vmalert:reg+'/vmalert:v1.159.0'}
+     if(body.includeStorage)images['nfs-subdir-external-provisioner']=reg+'/nfs-subdir-external-provisioner:v4.0.2'
+     handlers.onEvent?.('final',JSON.stringify({summary:'2 个镜像已迁移到私有仓库',model:'mock-migration',config:{version:1,registry:reg,images},configJSON:JSON.stringify({version:1,registry:reg,images},null,2),items:[{name:'vmsingle'},{name:'vmalert'}]}))
+     handlers.onEnd?.({status:200,contentType:'text/event-stream'})
+   }catch(e){handlers.onError?.({message:e.message})}
+ },20)
+ return {close(){}}
+}}
+let sampleStatus=0,multipleServices=false
+let drainCordon=false
+window.api=async ({url,params,data,method})=>{
+ if(!testingFeeds&&!params?.name&&/\/(deployments|statefulsets|daemonsets)$/.test(url))return {code:0,data:{metadata:{resourceVersion:'8'},items:[item]}}
+ if(testingFeeds&&url.endsWith('/replicasets'))return {code:0,data:{metadata:{resourceVersion:'8'},items:[{...item,metadata:{...item.metadata,uid:'old',ownerReferences:[{uid:'a',controller:true}]}}]}}
+ if(!testingFeeds&&url.endsWith('/nodeinfo')&&drainCordon)return {code:0,data:{...item,spec:{...item.spec,unschedulable:true}}}
+ if(!testingFeeds&&url.endsWith('/nodepods'))return {code:0,data:{items:Array.from({length:56},(_,i)=>{
+   const kind=i?'DaemonSet':'ReplicaSet',name=i?kind+i:kind
+   return {...item,metadata:{...item.metadata,name,uid:name,ownerReferences:[{kind,controller:true}]}}
+ })}}
+ if(['deployments','statefulsets'].includes(vmKind)&&url.endsWith('/persistentvolumeclaims')&&params?.ns==='default')return {code:0,data:{items:[
+   {...item,status:{phase:'Bound',capacity:{storage:'3Gi'}}},
+   {...item,metadata:{...item.metadata,name:'extra'},status:{phase:'Bound',capacity:{storage:'1Ti'}}}
+ ]}}
+ if(url.endsWith('/monitor/metrics')&&params?.view==='pvc')return {code:0,data:{pvcs:[
+   {namespace:'default',name:'demo',statsAvailable:true,usedBytes:805306368,usedPct:25},
+   {namespace:'other',name:'extra',statsAvailable:true,usedBytes:0,usedPct:0}
+ ]}}
+ if(multipleServices&&url.endsWith('/services'))return {code:0,data:{items:[item,{...item,metadata:{...item.metadata,name:'second',uid:'svc-2'}}]}}
+ if(sampleStatus&&url.endsWith('/podmetrics')){
+   if(sampleStatus===200)return {code:0,data:{metadata:{name:params.name},containers:[{name:'app',usage:{cpu:'123m',memory:'80Mi'}}]}}
+   return {code:1,message:'集群返回 HTTP '+sampleStatus+(sampleStatus===404?' Not Found':' Forbidden')}
+ }
+ if(sampleStatus===404&&url.endsWith('/vmhistory'))return {code:0,data:{found:true,cpu:[],memory:[]}}
+ if(url.endsWith('/pods')&&params?.ns==='infra-ops-addons'&&params.name==='vmsingle-0')return {code:0,data:{...item,metadata:{...item.metadata,namespace:params.ns,name:params.name}}}
+ if(params?.name==='old-pod'&&url.endsWith('/pods'))return {code:0,data:{metadata:{uid:'old-uid'},status:{containerStatuses:[{name:'old',restartCount:1,ready:true,state:{running:{}},lastState:{terminated:{reason:'Error',exitCode:3,finishedAt:'2025-01-01T00:00:00Z'}}}]}}}
+ if(params?.name==='old-pod'&&params.previous&&url.endsWith('/logs'))return {code:0,data:'previous log test'}
+ if(params?.podUID==='old-uid')return {code:0,data:{items:[{metadata:{uid:'ev'},involvedObject:{uid:'old-uid'},message:'previous event test'}]}}
+ if(params?.name==='old-pod'&&params.incident&&url.endsWith('/vmhistory'))return {code:0,data:{cpu:[{metric:{container:'old'},values:[[1735689600,'10']]}]}}
+ if(testingFeeds&&url.endsWith('/vmhistory')){
+   if(params.scope==='cluster'&&vmKind!=='monitor')throw Error('unexpected cluster query')
+   if(vmKind==='daemonsets')return {code:0,data:{found:false}}
+   const end=Math.floor(Date.now()/1000),series=[{metric:{container:'app'},values:[[end-30,'12'],[end,'48']]}]
+   return {code:0,data:{found:true,source:'monitoring/vmsingle',end,step:30,cpu:series,memory:series}}
+ }
+ if(testingFeeds&&url.endsWith('/pods')){
+   const now=new Date().toISOString()
+   const p={...item,metadata:{...item.metadata,uid:'pod1',creationTimestamp:new Date(Date.now()-600000).toISOString(),ownerReferences:[{uid:'a',controller:true}]},
+     status:{phase:'Running',containerStatuses:[{name:'app',ready:false,restartCount:1,state:{running:{startedAt:now}},lastState:{terminated:{reason:'OOMKilled',exitCode:137,finishedAt:now}}}]}}
+   if(vmKind==='statefulsets')p.spec={...p.spec,volumes:[{name:'disk',persistentVolumeClaim:{claimName:'extra',readOnly:true}}],
+     containers:[{...p.spec.containers[0],volumeMounts:[{name:'disk',mountPath:'/mnt/'+'x'.repeat(150)}],
+       resources:{requests:{cpu:'50m',memory:'2Gi'},limits:{cpu:'8',memory:'8Gi'}},
+       env:[{name:'MODE',value:'production'},{name:'PASSWORD',value:'mock-hidden'},{name:'HOST',valueFrom:{fieldRef:{fieldPath:'status.hostIP'}}},{name:'DB',valueFrom:{secretKeyRef:{name:'db-ref',key:'pass'}}}],
+       envFrom:[{prefix:'CFG_',configMapRef:{name:'settings'}}]}]}
+   if(vmKind==='statefulsets')p.spec.containers[0].env.push({name:'LONG_'+'X'.repeat(240),value:'abc'.repeat(400)})
+   return {code:0,data:{metadata:{resourceVersion:'8'},items:[p]}}
+ }
+ if(url.endsWith('/endpointslices'))return {code:0,data:{items:[{
+   metadata:{namespace:'default',labels:{'kubernetes.io/service-name':'demo'}},
+   ports:[{port:8080},{port:9090}],endpoints:Array.from({length:8},(_,i)=>({
+     addresses:['10.0.0.'+(i+1)],conditions:{ready:i!==3},nodeName:'node-'+i,
+     targetRef:{kind:'Pod',name:i?'demo-'+i:'demo',uid:'pod'+(i+1)}
+   }))
+ }]}}
+ if(testingFeeds&&url.endsWith('/events')){
+   const e={...item,type:'Warning',reason:'Unhealthy',message:'probe failed',involvedObject:{uid:'pod1',fieldPath:'spec.containers{app}',kind:'Pod',name:'demo'}}
+   return {code:0,data:{metadata:{resourceVersion:'8'},items:[e,{...e,message:'wrong container',involvedObject:{...e.involvedObject,fieldPath:'spec.containers{other}'}}]}}
+ }
+
+ if(url.endsWith('/monitor/preflight'))requests.push({url})
+ if(url.endsWith('/monitor/preflight'))return {code:0,data:{linux:2,ready:2,sched:2,pods:9,namespace:'已有受管命名空间',pressure:{available:true,nodes:2,suitePods:9,status:'ok',cpu:{allocatableMilli:8000,requestMilli:3000,limitMilli:3500,requestPct:37.5,limitPct:43.8},memory:{allocatableBytes:16*1024**3,requestBytes:3*1024**3,limitBytes:6*1024**3,requestPct:18.8,limitPct:37.5},suite:{pods:9,cpuMilli:450,memoryBytes:576*1024**2,cpuPct:5.6,memoryPct:3.5},projected:{cpuRequestPct:43.1,memoryRequestPct:22.3},warnings:[]},network:{cni:'Terway',cniID:'terway',cniSource:'DaemonSet kube-system/terway-eniip',cniMode:'共享 ENI · DataPath V2',ebpf:{enabled:true,source:'eni-config 10-terway.conf:eniip_virtual_type',detail:'共享 ENI 节点配置 eniip_virtual_type=datapathv2，启用 DataPath V2：eBPF 加速 Service / Pod 转发，并由 eBPF 实现 NetworkPolicy'},hubble:{applicable:false,enabled:false,metrics:false,detail:'Terway 默认不部署 Cilium Hubble，不提供服务间流量拓扑；DataPath V2 仅复用 Cilium Agent 指标（可在 eni-config cilium_args 配置 --prometheus-serve-addr=:9962 采集 BPF map 指标）'},serviceMesh:[],serviceMeshDetail:'',kernel:{versions:['6.6.102-8.0.2.alnx4.x86_64'],lowest:'6.6.102-8.0.2.alnx4.x86_64',ebpfCapable:true,datapathV2Capable:true,detail:'Linux 内核 6.6.102-8.0.2.alnx4.x86_64（满足 eBPF 4.19+ 与 Terway DataPath V2 5.10+ 要求）'},terway:{eniMode:'shared',eniModeLabel:'共享 ENI',eniModeDetail:'节点检测：2 个节点为共享 ENI 模式',version:'v1.16.4',virtualType:'datapathv2',acceleration:'DataPath V2',networkPolicy:{enabled:true,mode:'eBPF',detail:'eni-config disable_network_policy=false，NetworkPolicy 已开启；DataPath V2 下由 eBPF 实现'},metrics:{applicable:true,enabled:true,endpoint:':9962',detail:'可采集 Cilium Agent / BPF map 指标（不含服务间流量拓扑）'}},mode:'ebpf',level:'partial',topologyLabel:'需补充流量采集',topologyDetail:'检测到 Terway 共享 ENI 的 eBPF 数据面（DataPath V2），但 Terway 默认不提供 Hubble 服务间流量拓扑；完整业务拓扑仍需服务网格或额外 eBPF 采集器。',warnings:[]}}}
+ if(url.endsWith('/monitor/upgrade')){
+   requests.push({url,params,method,data})
+   if(method==='post'){
+     if(!data.preview && data.components.includes('notify-adapter'))cardsReady=true
+     return {code:0,data:{plan:'checked'}}
+   }
+   if(params.component==='notify-adapter')return {code:0,data:[{name:'notify-adapter',file:'adapter.py',changed:!cardsReady,feishuCardsReady:cardsReady}]}
+   if(params.images)return {code:0,data:[
+     {name:'vmsingle',kind:'deployments',index:0,uid:'s',version:'7',previous:'registry.example/team/custom:v1.158.0',private:true,target:'registry.example/team/custom:v1.159.0',tag:'v1.159.0'},
+     {name:'vmagent',kind:'deployments',index:0,uid:'v',version:'8',previous:'registry.example/team/vmagent:v1.158.0',private:true,target:'registry.example/team/vmagent:v1.159.0',tag:'v1.159.0'},
+     {name:'vmalert',previous:'registry.example/team/vmalert:v1.159.0'}]}
+   return {code:0,data:[{name:'notify-adapter',file:'adapter.py',changed:true,configChanged:true},{name:'alertmanager',file:'alertmanager.yml',changed:true,configChanged:true},{name:'vmagent',file:'scrape.yml'}]}
+ }
+ if(url.endsWith('/monitorimages'))return {code:0,data:[{name:'vmsingle',kind:'deployments',uid:'u',version:'42',previous:'vm:v1',image:'vm:v1',index:0},{name:'vmalert',kind:'deployments',defaultImage:'victoriametrics/vmalert:v1.158.0',image:'victoriametrics/vmalert:v1.158.0',installed:false}]}
+ if(url.endsWith('/monitor/suite'))return {code:0,data:{namespace:'infra-ops-addons',installed:false,storageClass:'',skipKubeletTLS:false,components:[],imagePullSecrets:[]}}
+ if(url.endsWith('/monitor/channels/test')){requests.push({url,method,data});return {code:0,data:{ok:true,message:'测试通知已发送'}}}
+ if(url.endsWith('/monitor/channels')){requests.push({url,method,data});return {code:0,data:{feishuPreview:{header:{template:'orange',title:{content:'【测试 · 警告】容器频繁重启 · 2 个对象'}},elements:[{tag:'column_set',columns:[{weight:1,elements:[{content:'影响范围\n**2 个 Pod**'}]}]},{fields:[{text:{content:'集群　测试环境'}},{text:{content:'状态　模拟触发'}}]},{tag:'hr'},{text:{content:'1. orders/api-0/app'}},{tag:'collapsible_panel',expanded:false,header:{title:{content:'app　·　1 条'}},elements:[{text:{content:'worker/api-1/app 13:40:00 UTC+8'}}]}]},channels:method==='delete'?[]:[{id:'c1',name:'值班群',type:'dingtalk',enabled:true,minSeverity:'warning',ruleIds:[],timeStart:'00:00',timeEnd:'23:59',repeatMinutes:60,sendResolved:true,retries:1,template:'',webhookMasked:'https://oapi.example/***',hasWebhook:true,hasSecret:false}],configured:true}}}
+ if(url.endsWith('/monitor/notifications'))return {code:0,data:{available:true,feishuCardVersion:cardsReady?4:0,feishuCardsReady:cardsReady,items:[
+   {channelId:'c1',channelType:'dingtalk',channelName:'值班群',ruleName:'节点内存使用率过高',object:'node-01',status:'failed',error:'请求超时',time:'2026-12-22T02:01:00Z'},
+   {channelId:'fs',channelType:'feishu',channelName:'飞书机器人',messageType:cardsReady?'interactive':undefined,ruleName:'容器频繁重启',eventStatus:'firing',severity:'warning',status:'success',time:'2026-12-22T02:05:00Z',members:[{fingerprint:'p1',object:'orders/api-0/app',value:'11'},{fingerprint:'p2',object:'worker/api-1/app',value:'8'}]}
+ ]}}
+ if(url.endsWith('/monitor/rules/preview')||url.endsWith('/monitor/rules/validate')){requests.push({url,method,data});return {code:0,data:{expr:'100 * cpu > 85',count:1,truncated:false,series:[{object:'node-a',display:'91.2%'}],warnings:[]}}}
+ if(url.endsWith('/monitor/rules/ai/config')){requests.push({url,method,data});aiEnabled=!!data?.enabled;return {code:0,data:{enabled:aiEnabled,aiReady:true,running:false,lastRunAt:'',lastStatus:'',lastSummary:'',lastChanges:[],lastSkipped:[],history:[]}}}
+ if(url.endsWith('/monitor/rules/ai/run')){requests.push({url,method,data});aiEnabled=true;return {code:0,data:{enabled:aiEnabled,aiReady:true,running:false,lastRunAt:'2026-12-18T10:00:00Z',lastStatus:'changed',lastSummary:'已根据最近 7 天数据调整 1 条规则',lastModel:'mock-model',lastDurationMs:1200,lastChanges:[{action:'update',ruleId:'nodecpu',ruleName:'节点 CPU 使用率过高',reason:'P95 仅 60%',before:'阈值 > 85% · 持续 5m · 等级 警告',after:'阈值 > 75% · 持续 5m · 等级 警告'}],lastSkipped:[],history:[{at:'2026-12-18T10:00:00Z',status:'changed',summary:'已根据最近 7 天数据调整 1 条规则',model:'mock-model',durationMs:1200,changes:[]}]}}}
+ if(url.endsWith('/monitor/rules/ai')){return {code:0,data:{enabled:aiEnabled,aiReady:true,running:false,lastRunAt:'',lastStatus:'',lastSummary:'',lastChanges:[],lastSkipped:[],history:[]}}}
+ if(url.endsWith('/monitor/rules/batch')){requests.push({url,method,data});return {code:0,data:{rules:[],changed:1,reloadWarning:''}}}
+ if(url.includes('/monitor/rules/')&&method==='delete'){requests.push({url,method});return {code:0,data:{rules:[],reloadWarning:''}}}
+ if(url.endsWith('/monitor/rules')){if(method==='post'){requests.push({url,method,data});return {code:0,data:{rules:[],reloadWarning:'',rule:{id:'r1'}}}}return {code:0,data:{rules:[{id:'nodecpu',name:'节点 CPU 使用率过高',description:'节点 CPU 持续偏高',target:'node',mode:'visual',metric:'node-cpu-high',scope:'cluster',operator:'>',threshold:85,unit:'%',for:'5m',severity:'warning',channels:[],sendResolved:true,enabled:true,expr:'100 * cpu > 85',builtin:true},{id:'expr1',name:'自定义表达式',target:'cluster',mode:'expr',scope:'cluster',operator:'>',threshold:null,unit:'',for:'1m',severity:'critical',channels:['c1'],sendResolved:true,enabled:true,expr:'up == 0'}],configured:true,catalog:[{key:'node-cpu-high',name:'节点 CPU 使用率过高',target:'node',unit:'%',defaultOperator:'>',defaultThreshold:85,defaultFor:'5m',defaultSeverity:'warning',defaultName:'节点 CPU 使用率过高',defaultDescription:'节点 CPU 持续偏高'}],channels:[{id:'c1',name:'值班群',type:'dingtalk'}],targets:[]}}}
+ if(url.endsWith('/monitor/alerts/silence')){requests.push({url,method,data});return {code:0,data:{endsAt:Math.floor(Date.now()/1000)+3600}}}
+ if(url.includes('/monitor/silences/')){requests.push({url,method});return {code:0,data:true}}
+ if(url.endsWith('/monitor/alerts')){if(params?.view==='history')return {code:0,data:{history:{available:true,items:[]}}};return {code:0,data:{active:[],counts:{total:0,critical:0,warning:0,info:0,silenced:0},silences:[],warnings:[]}}}
+ if(url.endsWith('/monitor/trends')||url.endsWith('/monitor/series')){
+   const end=Math.floor(Date.now()/1000),pts=[[end-120,10],[end-60,20],[end,30]],ser=()=>[{metric:{},values:pts}]
+   return {code:0,data:{installed:true,view:params?.view,series:{cpu:ser(),memory:ser(),disk:ser(),rx:ser(),tx:ser(),pods:ser(),restarts:ser(),load1:ser(),diskRead:ser(),diskWrite:ser(),used:ser(),capacity:ser(),usage:ser(),inode:ser()}}}
+ }
+ if(url.endsWith('/monitor/metrics')&&params?.view!=='node')throw Error('unexpected metrics HTTP')
+ if(url.endsWith('/monitor/metrics')||url==='fixture'){
+   const v=params?.view
+   if(v==='overview')return {code:0,data:{installed:true,summary:{nodes:{ready:1,total:1,notReady:0},pods:{total:1,running:1,pending:0,failed:0},cpu:{usagePct:12,hasUsage:true,usageCores:1,allocatable:4},memory:{usagePct:20,hasUsage:true,usedBytes:2e9,totalBytes:8e9},disk:{usagePct:30,hasUsage:true,availBytes:7e10,totalBytes:1e11},network:{rxBps:1024,txBps:2048},pvc:{hasStats:true,usagePct:20,withStats:1,used:1e9,capacity:5e9}},nodes:[{name:'node-a',ready:true,cpu:12,memory:20,diskPct:30,pods:10,podsAlloc:110,load:0.5}],top:{cpu:[],memory:[],disk:[],network:[]},abnormal:{pods:[],nodes:[],workloads:[]},notes:[]}}
+   if(v==='namespaces')return {code:0,data:{installed:true,resources:[{namespace:'default',kind:'Deployment',name:'app-web',ready:1,desired:3},{namespace:'default',kind:'PVC',name:'logs',capacity:1024,used:512},{namespace:'default',kind:'ResourceQuota',name:'demo-quota',resource:'requests.cpu',used:2,hard:4}],pods:[{namespace:'default',pod:'web',node:'n1',phase:'Running',ready:0,cpu:0,memory:20,restarts:1},{namespace:'blue',pod:'web',phase:'Running',ready:1,cpu:88,memory:10,restarts:0}]}}
+   if(v==='nodes')return {code:0,data:{installed:true,nodes:[{name:'node-a',ready:true,cpu:12,memory:20,diskPct:30,load1:0.5,cores:4,pods:10,podsAlloc:110,rx:1024,tx:2048}],warnings:[]}}
+   if(v==='node')return {code:0,data:{installed:true,summary:{cpu:12,cores:4,load1:0.5,load5:0.4,load15:0.3,memory:20,memUsed:2e9,memTotal:8e9,uptime:86400,pods:10,podsAlloc:110,diskRead:1024,requests:{cpu:1,memory:1e9},limits:{cpu:2,memory:2e9},alloc:{cpu:4},cpuPressure:1,memPressure:1,ioPressure:1},tcp:50,filesystems:[{node:'node-a',device:'/dev/sda1',mountpoint:'/',fstype:'ext4',sizeBytes:1e11,usedBytes:3e10,availableBytes:7e10,usedPct:30,inodePct:10}],disks:[{node:'node-a',device:'sda',readBps:1024,writeBps:2048,iops:10,utilPct:5,awaitMs:1.2}],interfaces:[{device:'eth0',rxBps:1024,txBps:2048,rxErrs:0,txErrs:0,rxDrops:0,txDrops:0,errorPct:0}],warnings:[]}}
+   if(v==='workloads')return {code:0,data:{installed:true,summary:{total:1,abnormal:0},workloads:[{kind:'Deployment',namespace:'default',name:'demo',desired:2,ready:2,state:'ready',abnormal:false,activePods:2,containers:2,cpu:50,cpuLimit:200,cpuBound:2,cpuSamples:2,cpuRequest:100,memory:256,memorySamples:1,pods:[{pod:'demo-old',phase:'Running',ready:1,cpu:30},{pod:'demo-new',phase:'Pending',ready:0,cpu:20}]}],restartTop:[],waitingTop:[],abnormalPods:[],warnings:[]}}
+   if(v==='containers')return {code:0,data:{installed:true,summary:{containers:1},containers:[{namespace:'default',pod:'demo-1',container:'app',cpuMilli:50,cpuRequest:100,cpuLimit:200,qos:'Burstable',memoryMiB:128,memoryRequest:64,memoryLimit:256,restarts1h:0,lastTerminatedReason:'Completed'},{namespace:'default',pod:'test',container:'worker',waitingReason:'CrashLoopBackOff'},{namespace:'default',pod:'old-pod',container:'old',lastTerminatedReason:'Error'},{namespace:'default',pod:'new-pod',container:'new',lastTerminatedReason:'OOMKilled',recentExit:true},{namespace:'default',pod:'gap',container:'gap',running:true,cpuMilli:0}],pods:[{namespace:'default',pod:'cpu-leader',cpuMilli:50},{namespace:'default',pod:'mem-leader',memoryMiB:1024}],abnormal:[],warnings:[]}}
+   if(v==='disk')return {code:0,data:{installed:true,summary:{totalBytes:1e11,usedBytes:3e10,availableBytes:7e10,usagePct:30},filesystems:[{node:'node-a',device:'/dev/sda1',mountpoint:'/',fstype:'ext4',sizeBytes:1e11,usedBytes:3e10,availableBytes:7e10,usedPct:30,inodePct:10}],disks:[{node:'node-a',device:'sda',readBps:1024,writeBps:2048,iops:10,utilPct:5,awaitMs:1.2}],warnings:[]}}
+   if(v==='pvc')return {code:0,data:{installed:true,summary:{total:1,bound:1,withStats:1,hasStats:true,usagePct:20,usedBytes:1e9,capacityBytes:5e9},pvcs:[{namespace:'default',name:'data',storageClass:'standard',phase:'Bound',requestedBytes:5e9,capacityBytes:5e9,statsAvailable:true,usedBytes:1e9,availableBytes:4e9,usedPct:20,inodePct:5,pods:['demo-1'],nodes:['node-a']}],namespaces:['default'],warnings:[]}}
+   if(v==='network')return {code:0,data:{installed:true,summary:{rxBps:1024,txBps:2048,nodes:1},nodes:[{node:'node-a',rxBps:1024,txBps:2048,tcp:50,errorPct:0,interfaces:[{device:'eth0',rxBps:1024,txBps:2048,errorPct:0}]}],pods:[{node:'node-a',namespace:'default',pod:'api-a',rxBps:20,txBps:10,totalBps:30},{node:'node-b',namespace:'other',pod:'api-b',rxBps:5,txBps:40,totalBps:45}],warnings:[]}}
+   if(v==='topology')return {code:0,data:topologyData}
+   if(v==='overcommit')return {code:0,data:{installed:true,cluster:{capacity:{cpu:4,memory:8e9},allocatable:{cpu:4,memory:8e9},requests:{cpu:1,memory:2e9},limits:{cpu:2,memory:4e9},actual:{cpu:1,memory:1e9},remaining:{cpu:3,memory:6e9},requestRatio:{cpu:25,memory:25},limitRatio:{cpu:50,memory:50},usageRatio:{cpu:12,memory:20}},nodes:[],namespaces:[],workloads:[],notes:[]}}
+ }
+ if(url.endsWith('/monitor/images/project'))return {code:0,data:{message:'项目 infra-ops 已存在'}}
+ if(url.endsWith('/monitor/images/ai/status')) requests.push({url})
+ if(url.endsWith('/monitor/images/ai/status'))return {code:0,data:{aiReady:true,aiError:'',runtime:'docker',runtimeError:window.mockRuntimeError,runtimeVersion:'Client: mock'}}
+ if(url.endsWith('/monitor/images/prompt')){requests.push({url,method,data});const reg=(data.registry||'').replace(/^https?:\/\//,'').replace(/\/+$/,'');const images={vmsingle:reg+'/victoria-metrics:v1.159.0',vmalert:reg+'/vmalert:v1.159.0'};return {code:0,data:{registry:reg,items:[{name:'vmsingle',source:'victoriametrics/victoria-metrics:v1.159.0',target:images.vmsingle,version:'v1.159.0',resolved:true,repository:'docker.io/victoriametrics/victoria-metrics'},{name:'vmalert',source:'victoriametrics/vmalert:v1.159.0',target:images.vmalert,version:'v1.159.0',resolved:false,repository:'docker.io/victoriametrics/vmalert'}],config:{version:1,registry:reg,images},configJSON:JSON.stringify({version:1,registry:reg,images},null,2),prompt:'# 私有仓库镜像迁移\n目标私有仓库：'+reg+'\ndocker pull victoriametrics/victoria-metrics:v1.159.0\ndocker tag ...\ndocker push '+images.vmsingle,warnings:['vmalert：未能从上游仓库检索到兼容版本，使用内置兼容版本']}}}
+ if(url.endsWith('/monitor/storageclass')){requests.push({url,method,data});return {code:0,data:{storageClass:{metadata:{name:data.name},provisioner:'infra-ops.io/test',reclaimPolicy:'Delete'},plan:['创建 StorageClass/test']}}}
+ if(url.endsWith('/monitor/install')){requests.push({url,method,data});return {code:0,data:data.preview?{sched:1,ready:1,linux:1,pods:8,pressure:{available:true,status:'ok',impact:'bad',sampled:1,peak:95,existing:0},expand:true,plan:['预检通过 · Deployment/vmsingle','保留 · PersistentVolumeClaim/vm-data']}:{accepted:true,task:{clusterId:1,status:'running',phase:'apply',message:'正在部署监控组件…',steps:[{key:'prepare',label:'校验存储类、凭据与集群连接',status:'done'},{key:'preflight',label:'复查节点就绪与资源影响',status:'done'},{key:'namespace',label:'创建命名空间并校验资源准入',status:'done'},{key:'storage',label:'创建存储类与 NFS/NAS 供给器',status:'done'},{key:'apply',label:'部署监控组件',status:'running'}],startedAt:1790000000,finishedAt:0}}}}
+ if(url.endsWith('/monitor/uninstall')){requests.push({data});return {code:0,data:{plan:'a',impact:{pods:1,cpu:50,memory:67108864,pvcs:1,rbac:2},names:['Deployment/vmagent','PersistentVolumeClaim/vm-data','Namespace/infra-ops-addons'],skipped:[]}}}
+ if(url.endsWith('/monitor/install')){requests.push({data});return {code:0,data:['Namespace/infra-ops-addons']}}
+ if(url==='/registry')return {code:0,data:{total:1,list:[{id:15,name:'测试仓库',url:'https://registry.example:5000'}]}}
+ if(url==='/registry/15/tags'){
+   if(params.name!=='team/demo')throw Error('wrong tag repository')
+   return {code:0,data:{tags:['v10','v2','v1']}}
+ }
+ if(method!=='get')requests.push({url,params,data,method})
+ if(url.includes('/operations/'))return {code:0,data:{access:'允许',preview:data.preview}}
+ return {code:0,data:url==='/k8s'?[]:params?.name&&!url.endsWith('/nodepods')&&!url.endsWith('/nodeevents')?item:{metadata:{resourceVersion:'8'},items:testingFeeds?[item]:[]}}
+}
+const app=Vue.createApp(ClusterPage)
+app.use(ElementPlus)
+app.component('infra-tip',window.InfraTip)
+app.config.errorHandler=e=>errors.push(e.message)
+const wait=()=>new Promise(resolve=>setTimeout(resolve,25))
+;(async()=>{
+ const vm=app.mount('#app')
+ const util=window.KubeMonitorUtil
+ for(const [value,unit,want] of [[3330.98,'MiB','3.25 GiB'],[0.5,'MiB','512 KiB'],[53.24,'m','53.24 毫核'],[1250,'m','1.25 核'],[1536,'B/s','1.5 KiB/s'],[12345,'次','12,345 次'],[0.001,'m','<0.01 毫核']]){
+   if(util.fmtUnit(value,unit)!==want||util.formatAxis(value,unit)!==want)throw Error('metric '+want+' got '+util.fmtUnit(value,unit))
+ }
+ if(util.fmtUnit(null,'MiB')!=='—'||util.fmtUnit(0,'m')!=='0 毫核')throw Error('missing or zero metric')
+ await wait()
+ vm.clusters=[{...cluster,name:'生产环境'.repeat(14),info:{server:'https://'+'long-host.'.repeat(10)+'com:6443',version:'v1.37.1-aliyun.1'}},
+   {id:2,name:'测试环境',info:{server:'https://api.local:6443',version:'v1.30.5'}},{id:3,name:'连接异常',failure:'Timeout '.repeat(30)}]
+ for(const mode of ['inline','external']){
+   vm.mode=mode
+   await wait()
+   const cards=[...document.querySelectorAll('.kc-card')]
+   if(cards.length!==3||cards.some(c=>c.scrollWidth>c.clientWidth+1||c.querySelector('.kc-actions').offsetHeight>36))throw Error('cluster card overflow '+mode)
+ }
+ const open=vm.openCluster,opened=[]
+ vm.openCluster=(x,mode)=>opened.push(mode)
+ const card=document.querySelector('.kc-card')
+ if(card.querySelector('.kc-endpoint [title],.kc-endpoint .el-tooltip__trigger'))throw Error('address tooltip')
+ for(const target of [card,...card.querySelectorAll('.kc-enter,.kc-wheel,.kc-actions,.kc-endpoint code,.kc-health')])target.dispatchEvent(new MouseEvent('click',{bubbles:true}))
+ if(opened.length!==6||opened.some(mode=>mode!=='external'))throw Error('card click '+opened)
+ const copy=vm.copyServer,test=vm.test
+ let copied='',tested=false
+ vm.copyServer=address=>copied=address
+ vm.test=()=>tested=true
+ card.querySelector('.kc-endpoint svg').dispatchEvent(new MouseEvent('click',{bubbles:true}))
+ card.querySelector('.kc-actions .is-link').click()
+ if(!tested||copied!==vm.clusters[0].info.server||opened.length!==6)throw Error('card actions')
+ vm.copyServer=copy;vm.test=test
+ vm.mode='inline';await wait()
+ card.querySelector('.kc-actions .el-dropdown button').click()
+ if(opened.length!==7||opened.at(-1)!=='inline')throw Error('split button click')
+ vm.openCluster=open
+ vm.clusters=[]
+ vm.active=cluster
+ function check(...keys){
+   const actual=[...live].map(x=>x.key).sort().join()
+   if(actual!==keys.sort().join())throw Error('watch '+actual+' expected '+keys)
+ }
+ vm.scope('demo','pods');vm.filter='demo';vm.onlyAlerts=true;await wait()
+ const monitorEntry=()=>[...document.querySelectorAll('.kw-nav button')].find(b=>b.textContent.includes('监控中心'))
+ // Native transitions need compositor frames, unavailable under --virtual-time-budget.
+ const motionTest=location.search.includes('motion')
+ if(!motionTest)document.startViewTransition=undefined
+ const switchView=async(button,direction)=>{
+   button.click()
+   const transition=vm.monitorTransition
+   if(matchMedia('(prefers-reduced-motion: reduce)').matches||!document.startViewTransition){
+     if(transition)throw Error('motion preference ignored')
+   }else{
+     if(!transition||document.documentElement.dataset.monitorDirection!==direction)throw Error('monitor transition '+direction)
+     button.click()
+     if(vm.monitorTransition!==transition)throw Error('duplicate transition')
+     await transition.ready
+     const animations=document.getAnimations().filter(a=>['kw-depth','kw-cover'].includes(a.animationName))
+     if(animations.length!==2||animations.some(a=>a.effect.getTiming().duration<500))throw Error('monitor timing '+animations.length)
+     await transition.finished
+   }
+   await wait()
+ }
+ await switchView(monitorEntry(),'enter')
+ const panel=document.querySelector('.kw>.kmon')
+ if(!panel||document.querySelector('.kw-nav,.kw-top')||panel.offsetWidth!==panel.parentElement.clientWidth||panel.offsetHeight!==panel.parentElement.clientHeight)throw Error('monitor must fill cluster window')
+ check('monitor')
+ await switchView(panel.querySelector('.kmon-back'),'return')
+ if(vm.kind!=='pods'||vm.ns!=='demo'||vm.filter!=='demo'||!vm.onlyAlerts||!monitorEntry()||document.querySelector('.kmon'))throw Error('return to filtered pods')
+ check('pods')
+ if(motionTest){out.textContent='PASS motion';return}
+ vm.ns='default'
+ for(const k of Object.keys(vm.kinds)){
+   vmKind=k;vm.select(k);await wait()
+   if(k==='home'){
+     check('nodes','namespaces','storageclasses','clusterclaims')
+     vm.recent=['invalid','demo'];vm.bookmarks=['gone']
+     vm.syncSpaces(['demo','public-service','public-storage','pbsvc-team'].map(name=>({metadata:{name}})))
+     await wait()
+     if(vm.recent.join()!=='demo'||vm.namespaceOptions.includes('gone')||localStorage.kubeRecent1!=='demo')throw Error('stale namespace')
+     const input=document.querySelector('.kns-select input')
+     if(input.closest('[title]'))throw Error('namespace title')
+     input.focus();input.click();await wait()
+     const searchNS=async q=>{input.value=q;input.dispatchEvent(new Event('input',{bubbles:true}));await wait()}
+     await searchNS('PBSVC')
+     if(vm.namespaceOptions.join()!=='pbsvc-team,public-service')throw Error('subsequence '+vm.namespaceOptions)
+     await searchNS('zz-missing')
+     input.dispatchEvent(new KeyboardEvent('keydown',{code:'Enter',key:'Enter',bubbles:true}));await wait()
+     if(vm.ns!=='default'||vm.kind!=='home'||vm.recent.join()!=='demo')throw Error('invalid namespace accepted')
+     await searchNS('pubsvc')
+     if(vm.namespaceOptions.join()!=='public-service'||!document.querySelector('.kns-menu .kns-option')?.textContent.includes('public-service'))throw Error('namespace results after no match')
+     input.blur();vm.nsQuery='';vm.bookmarks=[];await wait()
+     vm.inventory.namespaces=[item];vm.recent=['demo'];await wait()
+     document.querySelector('.kd-space .kd-star').click();await wait()
+     if(vm.kind!=='home'||vm.ns==='demo'||!vm.bookmarks.includes('demo')||document.querySelectorAll('.kd-shortcut').length!==1)throw Error('namespace favorite')
+     document.querySelector('.kd-shortcut .kd-star').click();await wait()
+     if(vm.bookmarks.includes('demo')||vm.kind!=='home')throw Error('namespace unpin')
+   }
+   else if(k==='monitor'){
+     check('monitor')
+     const feed=[...live][0]
+     await wait()
+     const preflight=document.querySelector('.kmon-preflight')
+     if(!preflight)throw Error('preflight gate missing')
+     if(document.querySelector('.kmon-nav-item')||document.querySelector('.kmon-side'))throw Error('menus must hide before preflight passes')
+     if(!preflight.textContent.includes('资源压力评估')||!preflight.textContent.includes('预检通过 · 开始安装'))throw Error('preflight gate content')
+     if(!preflight.textContent.includes('网络插件与流量拓扑能力')||!preflight.textContent.includes('需补充流量采集')||!preflight.textContent.includes('Hubble 指标'))throw Error('preflight network content')
+     const terwayRow=preflight.querySelector('.kmon-terway-row')
+     if(!terwayRow||!terwayRow.textContent.includes('共享 ENI')||!terwayRow.textContent.includes('DataPath V2')||!terwayRow.textContent.includes('已启用 · eBPF')||!terwayRow.textContent.includes('已开启 :9962'))throw Error('terway network facts')
+     if(preflight.querySelector('.kmon-network')?.textContent.includes('待确认'))throw Error('network status must be explicit')
+     if(!preflight.textContent.includes('命名空间状态：'))throw Error('preflight namespace label')
+     if(!document.querySelector('.kmon-top').textContent.includes('安装前置预检'))throw Error('preflight header')
+     const score=preflight.querySelector('.kmon-score')
+     if(score?.querySelector('strong').textContent!=='100')throw Error('score total')
+     score.click();await wait();await wait()
+     const scoreDlg=[...document.querySelectorAll('.el-dialog')].find(x=>x.offsetParent!==null&&x.textContent.includes('安装容量评分明细'))
+     if(!scoreDlg)throw Error('score popup missing')
+     if(!scoreDlg.textContent.includes('CPU 余量')||!scoreDlg.textContent.includes('35 / 35 分')||!scoreDlg.textContent.includes('43.1%')||!scoreDlg.textContent.includes('22.3%')||!scoreDlg.textContent.includes('计分规则'))throw Error('score popup detail')
+     if(scoreDlg.querySelectorAll('.kmon-score-row').length!==4)throw Error('score popup rows')
+     scoreDlg.querySelector('.el-dialog__headerbtn').click();await wait()
+     const scoreOverlay=scoreDlg.closest('.el-overlay')
+     if(!scoreOverlay?.classList.contains('dialog-fade-leave-active'))throw Error('score popup close')
+     scoreOverlay.style.display='none'
+     const startInstall=[...preflight.querySelectorAll('button')].find(x=>x.textContent.includes('预检通过 · 开始安装'))
+     if(!startInstall)throw Error('preflight install action')
+     startInstall.click();await wait();await wait()
+     const onboardingDlg=[...document.querySelectorAll('.el-dialog')].find(x=>x.offsetParent!==null)
+     if(!onboardingDlg?.textContent.includes('私有仓库镜像迁移')||onboardingDlg.textContent.includes('环境预检')||onboardingDlg.querySelectorAll('.kmon-wizard-step').length!==4)throw Error('onboarding install dialog')
+     const cancelOnboarding=[...onboardingDlg.querySelectorAll('.el-dialog__footer button')].find(x=>x.textContent.trim()==='取消')
+     cancelOnboarding?.click();await wait()
+     const now=Math.floor(Date.now()/1000)
+     monitorReport={source:'infra-ops-addons/vmsingle',checked:now,nodes:1,podCount:1,sent:180,pending:3,samples:{up:now},pods:[{name:'vmsingle-0',app:'vmsingle',ready:true,node:'node-a'}],targets:[{job:'cadvisor',ok:false,node:'node-a',error:'tls: x509: certificate has expired or is not yet valid: current time 2026-12-18T07:44:16Z is after 2026-07-15T01:10:04Z'}],activeAlerts:[{fingerprint:'a1',ruleName:'节点 CPU 使用率过高',severity:'warning',state:'active',object:'node-a',labels:{alertname:'NodeCPUHigh',node:'node-a'},annotations:{value:'91.2',threshold:'> 85%',summary:'节点 CPU 使用率过高 · 节点 node-a'},startsAt:new Date().toISOString(),durationSec:60,currentValue:'91.2',threshold:'> 85%',description:'CPU 高'}],alertCounts:{total:1,critical:0,warning:1,info:0,silenced:0},silences:[]}
+     await pushMonitor(feed)
+     await wait()
+     if(document.querySelectorAll('.kmon-nav-item').length!==14)throw Error('monitor nav count '+document.querySelectorAll('.kmon-nav-item').length)
+     if(!document.querySelector('.kmon-top').textContent.includes('监控概览'))throw Error('monitor header')
+     const header=document.querySelector('.kmon-top')
+     if(header.scrollWidth>header.clientWidth||header.offsetHeight>75)throw Error('monitor header overflow '+header.offsetHeight)
+     const side=document.querySelector('.kmon-side');const sideToggle=side?.querySelector('.kmon-side-toggle');if(!side||!sideToggle)throw Error('side toggle')
+     if(side.querySelectorAll('.kmon-group').length!==4||side.offsetWidth!==document.querySelector('.kmon-back').offsetWidth)throw Error('monitor sidebar layout')
+     const wasCollapsed=side.classList.contains('collapsed')
+     sideToggle.click();await wait()
+     const nowCollapsed=side.classList.contains('collapsed')
+     if(nowCollapsed===wasCollapsed)throw Error('side toggle state')
+     if(nowCollapsed&&side.offsetWidth>70)throw Error('side collapsed width '+side.offsetWidth)
+     if(!nowCollapsed&&side.offsetWidth<150)throw Error('side expanded width '+side.offsetWidth)
+     if(localStorage.getItem('kmonSideCollapsed')!==(nowCollapsed?'1':'0'))throw Error('side persist')
+     sideToggle.click();await wait()
+     if(side.classList.contains('collapsed')!==wasCollapsed)throw Error('side toggle restore')
+     if(!document.querySelector('.kmon-kpi-grid')?.textContent.includes('CPU 使用率'))throw Error('monitor overview render')
+     const go=async label=>{const b=[...document.querySelectorAll('.kmon-nav-item')].find(x=>x.textContent.includes(label));if(!b)throw Error('nav '+label);const old=[...live][0];b.click();await wait();if((old&&live.has(old))||live.size!==(label==='消息通知'?0:1))throw Error('leaked monitor stream '+label)}
+     await go('命名空间监控')
+     const nsText=()=>document.querySelector('.kns-detail')?.textContent||''
+     if([...live][0].namespace!=='default'||!nsText().includes('未就绪')||nsText().includes('blue')||nsText().includes('88 毫核')||document.querySelector('.kns-list'))throw Error('single namespace '+[...live][0].namespace)
+     for(const [i,expected] of [[1,'app-web'],[2,'n1'],[3,'logs'],[4,'demo-quota']]){
+       document.querySelectorAll('.kns-pods button')[i].click();await wait()
+       if(!nsText().includes(expected))throw Error('namespace tab '+expected)
+     }
+     const nsFeed=[...live][0]
+     nsFeed.report({data:JSON.stringify({view:'namespaces',namespace:'default',metricsError:'模拟代理超时'})});await wait()
+     if(!nsText().includes('demo-quota')||document.querySelectorAll('.kmon-stream-alert').length!==1||!document.querySelector('.kmon-stream-alert').textContent.includes('保留'))throw Error('stale metrics not retained')
+     await pushMonitor(nsFeed);await wait()
+     if(document.querySelector('.kmon-stream-alert'))throw Error('stale warning not cleared')
+     const previous=[...live][0]
+     vm.scope('blue','monitor');await wait()
+     if(!live.has(previous)||[...live][0].namespace!=='default')throw Error('sidebar changed monitor')
+     vm.$refs.monitor.namespace='blue';await wait()
+     if(live.has(previous)||[...live][0]?.namespace!=='blue'||!nsText().includes('88 毫核')||nsText().includes('未就绪'))throw Error('namespace switch')
+     vm.scope('default','monitor');await wait()
+     if([...live][0].namespace!=='blue')throw Error('namespace not independent')
+     await go('节点监控')
+     feed.report({data:JSON.stringify({view:'overview',error:'stale SSE'})});await wait()
+     if(document.querySelector('#app').textContent.includes('stale SSE'))throw Error('stale stream')
+     if(!document.querySelector('.kmon-node-card')?.textContent.includes('node-a'))throw Error('nodes render')
+     await go('工作负载'); if(!document.querySelector('.kmon-workload-item')?.textContent.includes('demo'))throw Error('workloads render')
+     if(!document.querySelector('.wl-quiet'))throw Error('workload empty activity')
+     document.querySelector('.wl-view button.warn').click();await wait()
+     if(document.querySelector('.kmon-workload-item'))throw Error('workload filter')
+     document.querySelector('.wl-view button.all').click();await wait()
+     if(!document.querySelector('.wl-title'))throw Error('workload reset')
+     const wl=document.querySelector('.kmon-workload-item')
+     if(!wl.querySelector('.rm-cell.cpu')?.textContent.includes('25%')||!wl.querySelector('.rm-cell.memory')?.textContent.includes('部分缺样'))throw Error('workload budget')
+     wl.click();await wait()
+     if(document.querySelectorAll('.wl-detail tbody tr').length!==2||!document.querySelector('.wl-detail tbody')?.textContent.includes('demo-new'))throw Error('workload drawer')
+     document.querySelector('.wl-detail').closest('.el-drawer').querySelector('.el-drawer__close-btn').click();await wait()
+     await go('容器监控'); if(!document.querySelector('.kmon-table')?.textContent.includes('app'))throw Error('containers render')
+     const cm=document.querySelector('.cm-view')
+     const meter=[...cm.querySelectorAll('.rm-cell.cpu')].find(x=>x.textContent.includes('25%'))
+     if(!meter||meter.querySelector('i')?.style.width!=='50%'||meter.querySelector('em')?.style.width!=='25%')throw Error('request/usage/limit scale')
+     const excess=meter.closest('tr').querySelector('.rm-track.excess span')
+     if(!excess||excess.style.left!=='25%'||excess.style.width!=='25%')throw Error('request overlap')
+     if(cm.querySelectorAll('.cm-issue').length!==2||!cm.querySelector('.cm-rank')?.textContent.includes('cpu-leader'))throw Error('container issues or CPU rank')
+     vm.$refs.monitor.containerNS='blue';await wait()
+     if(cm.querySelector('.cm-rank,.cm-issue')||cm.querySelector('tbody').textContent.includes('worker')||!cm.querySelector('.cm-summary').textContent.includes('blue'))throw Error('container namespace scope')
+     vm.$refs.monitor.containerNS='';await wait()
+     cm.querySelector('.cm-issue').click();await wait()
+     if(cm.querySelectorAll('tbody tr').length!==1||!cm.querySelector('tbody').textContent.includes('worker'))throw Error('issue filter')
+     cm.querySelector('.cm-tabs button:last-child').click();await wait()
+     if(!cm.querySelector('.cm-rank')?.textContent.includes('mem-leader'))throw Error('memory rank')
+     await pushMonitor([...live][0]);await wait()
+     if(cm.querySelectorAll('tbody tr').length!==1)throw Error('filter lost on refresh')
+     cm.querySelector('.cm-reset').click();await wait()
+     if(cm.querySelectorAll('tbody tr').length!==4||cm.querySelector('tbody').textContent.includes('old-pod'))throw Error('issue reset')
+     const cmBtn=t=>[...cm.querySelectorAll('.cm-history')].find(b=>b.textContent.includes(t))
+     cmBtn('内存缺样').click();await wait()
+     if(cm.querySelectorAll('tbody tr').length!==1||!cm.querySelector('tbody').textContent.includes('未采样'))throw Error('missing memory')
+     cmBtn('历史退出').click();await wait()
+     if(cm.querySelectorAll('tbody tr').length!==1||!cm.textContent.includes('old-pod'))throw Error('history classification')
+     cm.querySelector('tbody tr').click();await wait();await wait()
+     const diag=document.querySelector('.cm-detail')
+     if(!diag||!['previous log test','previous event test','退出码 3','CPU','已就绪'].every(x=>diag.textContent.includes(x)))throw Error('container diagnostics '+diag?.textContent)
+     diag.closest('.el-drawer').querySelector('.el-drawer__close-btn').click();await wait()
+
+     await go('磁盘与存储'); if(!document.querySelector('.kmon-table')?.textContent.includes('/'))throw Error('disk render')
+     const pvcTab=[...document.querySelectorAll('.kmon-subtabs button')].find(x=>x.textContent.includes('PVC'));const diskStream=[...live][0];pvcTab.click();await wait()
+     if(live.has(diskStream)||live.size!==1||[...live][0].view!=='pvc')throw Error('PVC subscription')
+     if(!document.querySelector('.kmon-table')?.textContent.includes('data'))throw Error('pvc render')
+     await go('网络监控'); if(!document.querySelector('.kmon-net-node')?.textContent.includes('node-a'))throw Error('network render')
+     const topPod=()=>document.querySelector('.net-view .kmon-rank-name')?.textContent
+     if(!topPod()?.includes('api-b'))throw Error('network total')
+     document.querySelectorAll('.net-view .cm-tabs button')[1].click();await wait()
+     if(!topPod()?.includes('api-a'))throw Error('network rx')
+     document.querySelector('.net-pick').click();await wait()
+     if(document.querySelectorAll('.net-view .kmon-rank-name').length!==1)throw Error('network node scope')
+     document.querySelector('.net-expand').click();await wait()
+     if(!document.querySelector('.kmon-net-node').textContent.includes('eth0'))throw Error('network devices')
+     await go('流量拓扑'); await wait()
+     if(!document.querySelector('.kmon-topology')?.textContent.includes('基础视图')||!document.querySelector('.kmon-topology')?.textContent.includes('工作负载流量与节点分布'))throw Error('topology basic render')
+     if(!document.querySelector('.kmon-topology .kmon-topo-edge')?.textContent.includes('default/web')||!document.querySelector('.kmon-topo-graph svg'))throw Error('topology basic content')
+     topologyData=topologyFlowData
+     await pushMonitor([...live][0]); await wait(); await wait()
+     if(!document.querySelector('.kmon-topology')?.textContent.includes('Istio 服务网格')||!document.querySelector('.kmon-topology')?.textContent.includes('default/web → default/api'))throw Error('topology flow render')
+     document.querySelector('.kmon-topology .kmon-topo-edge')?.click(); await wait()
+     if(!document.querySelector('.kmon-topo-selected')?.textContent.includes('default/web'))throw Error('topology select')
+     await go('资源超分'); if(!document.querySelector('.kmon-oc-grid'))throw Error('overcommit render')
+     await go('告警中心'); if(!document.querySelector('.kmon-alert-card')?.textContent.includes('节点 CPU'))throw Error('alerts render')
+     const detailBtn=[...document.querySelectorAll('.kmon-alert-actions button')].find(x=>x.textContent.includes('查看详情'));detailBtn.click();await wait()
+     if(!document.querySelector('.kmon-alert-detail'))throw Error('alert detail')
+     const closeDetail=[...document.querySelectorAll('.el-dialog__footer button')].find(x=>x.textContent.trim()==='关闭');closeDetail?.click();await wait()
+     const silenceBtn=[...document.querySelectorAll('.kmon-alert-actions button')].find(x=>x.textContent.includes('静默'));silenceBtn.click();await wait()
+     const sd=[...document.querySelectorAll('.kmon-silence-durations button')].find(x=>x.textContent.includes('1 小时'));sd.click();await wait()
+     const createSil=[...document.querySelectorAll('.el-dialog__footer button')].find(x=>x.textContent.includes('创建静默'));createSil.click();await wait()
+     if(!requests.some(r=>r.url?.endsWith('/monitor/alerts/silence')&&r.data?.durationMinutes===60))throw Error('silence submit '+JSON.stringify(requests.slice(-2)))
+     requests.length=0
+     await go('告警规则'); if(!document.querySelector('.kmon-rule-table')?.textContent.includes('节点 CPU'))throw Error('rules render')
+     if(!document.querySelector('.kmon-ai-card')?.textContent.includes('AI 规则优化'))throw Error('rules ai card render')
+     if(!document.querySelector('.kmon-panel-fill>.kmon-rules-card'))throw Error('rules card fill layout')
+     const aiSwitch=document.querySelector('.kmon-ai-card .el-switch');aiSwitch.click();await wait()
+     if(!requests.some(r=>r.url?.endsWith('/monitor/rules/ai/config')&&r.data?.enabled===true))throw Error('rules ai enable')
+     const aiRun=[...document.querySelectorAll('.kmon-ai-card button')].find(x=>x.textContent.includes('立即分析'));aiRun.click();await wait();await wait()
+     if(!requests.some(r=>r.url?.endsWith('/monitor/rules/ai/run')&&r.method==='post'))throw Error('rules ai run')
+     if(!document.querySelector('.kmon-ai-changes')?.textContent.includes('节点 CPU'))throw Error('rules ai result render')
+     requests.length=0
+     const addRule=[...document.querySelectorAll('.kmon-panel-head button')].find(x=>x.textContent.includes('新增规则'));addRule.click();await wait()
+     const ruleName=document.querySelector('.kmon-rule-dialog input');ruleName.value='测试规则';ruleName.dispatchEvent(new Event('input'));await wait()
+     const previewBtn=[...document.querySelectorAll('.el-dialog__footer button')].find(x=>x.textContent.includes('校验预览'));previewBtn.click();await wait()
+     if(!document.querySelector('.kmon-preview-box')?.textContent.includes('node-a'))throw Error('rule preview')
+     const saveRule=[...document.querySelectorAll('.el-dialog__footer button')].find(x=>x.textContent.includes('保存规则'));saveRule.click();await wait()
+     if(!requests.some(r=>r.url?.endsWith('/monitor/rules')&&r.method==='post'))throw Error('rule save')
+     requests.length=0
+     await go('消息通知'); if(!document.querySelector('.kmon-channel-card')?.textContent.includes('值班群'))throw Error('notify render')
+     const historyPage=document.querySelector('.nc-history')
+     const groupRow=historyPage.querySelector('tbody tr .nc-members')
+     if(!groupRow?.textContent.includes('2 个对象'))throw Error('merged record or sorting')
+     groupRow.querySelector('summary').click();await wait()
+     if(!groupRow.open||!groupRow.innerText.includes('worker/api-1/app'))throw Error('merged objects')
+     const notifyInput=historyPage.querySelector('input')
+     notifyInput.value='worker/api-1';notifyInput.dispatchEvent(new Event('input'));await wait()
+     if(historyPage.querySelectorAll('tbody tr').length!==1||!historyPage.querySelector('.nc-members'))throw Error('merged search')
+     notifyInput.value='';notifyInput.dispatchEvent(new Event('input'));await wait()
+     historyPage.querySelector('button.failed').click();await wait()
+     if(historyPage.querySelector('.nc-members')||!historyPage.innerText.includes('请求超时'))throw Error('notification filter')
+     historyPage.querySelector('button.failed').click();await wait()
+     const addCh=[...document.querySelectorAll('.kmon-panel-head button')].find(x=>x.textContent.includes('新增渠道'));addCh.click();await wait()
+     const notifyDialog=document.querySelector('.kmon-channel-dialog')
+     for(const t of ['wecom','email','webhook','feishu']){
+       notifyDialog.querySelector('.nc-types .'+t).click();await wait()
+       if(!notifyDialog.querySelector('.nc-preview.'+t)||notifyDialog.textContent.includes('消息模板'))throw Error('channel preview '+t)
+     }
+     if(!notifyDialog.querySelector('.nc-sample')?.textContent.includes('worker/api-1/app'))throw Error('Feishu sample')
+     const panelSample=notifyDialog.querySelector('.nc-sample details')
+     if(!panelSample||panelSample.open||notifyDialog.querySelector('.nc-metrics strong')?.textContent!=='2 个 Pod')throw Error('expected collapsed sample')
+     panelSample.querySelector('summary').click();await wait()
+     if(!panelSample.open||!panelSample.textContent.includes('UTC+8'))throw Error('expand sample')
+     if(!notifyDialog.textContent.includes('尚未更新')||!notifyDialog.textContent.includes('桌面测试卡片'))throw Error('old adapter warning')
+     const webhookInput=[...document.querySelectorAll('.kmon-channel-dialog input')].find(x=>(x.getAttribute('placeholder')||'').includes('https://'));webhookInput.value='https://oapi.example/robot/send?access_token=secret';webhookInput.dispatchEvent(new Event('input'));await wait()
+     const saveCh=[...document.querySelectorAll('.kmon-dialog .el-dialog__footer button')].find(x=>x.textContent.includes('保存渠道'));saveCh.click();await wait()
+     if(!requests.some(r=>r.url?.endsWith('/monitor/channels')&&r.method==='post'&&r.data.name&&r.data.type==='feishu'&&!r.data.template&&r.data.webhook))throw Error('channel save')
+     requests.length=0
+     if(!historyPage.textContent.includes('未记录消息格式'))throw Error('missing legacy message format')
+     const checkAdapterBtn=[...document.querySelectorAll('.kmon-panel button')].find(x=>x.textContent.includes('检查通知适配器升级'))
+     checkAdapterBtn.click();await wait();await wait()
+     const adapterUpgrade=document.querySelector('.kmon-upgrade')
+     if(!adapterUpgrade?.textContent.includes('adapter.py')||adapterUpgrade.querySelectorAll('tbody tr').length!==1||requests.some(r=>r.method==='post'))throw Error('adapter-only check')
+     const adapterConfirm=adapterUpgrade.querySelector('.el-dialog__footer button:last-child')
+     adapterConfirm.click();await wait()
+     if(cardsReady||!adapterConfirm.textContent.includes('确认升级'))throw Error('adapter preview')
+     adapterConfirm.click();await wait()
+     const adapterCalls=requests.filter(r=>r.method==='post')
+     if(adapterCalls.length!==2||!adapterCalls.every(r=>r.data.components.join()==='notify-adapter')||!cardsReady)throw Error('adapter upgrade selection')
+     await new Promise(r=>setTimeout(r,2200))
+     if(!document.querySelector('.kmon-panel').textContent.includes('已确认集群支持飞书卡片'))throw Error('adapter runtime check')
+     await go('消息通知')
+     if(!document.querySelector('.nc-history').textContent.includes('飞书卡片')||document.querySelector('.kmon-panel').textContent.includes('仍在运行旧版'))throw Error('card format after upgrade')
+     requests.length=0
+     await go('采集目标'); if(!document.querySelector('.kmon-table')?.textContent.includes('cadvisor'))throw Error('targets render')
+     if(!document.querySelector('.kmon-panel').textContent.includes('证书'))throw Error('cert diag')
+     await go('套件管理'); if(!document.querySelector('.kmon-panel').textContent.includes('套件架构'))throw Error('suite render')
+     const suiteFeed=[...live][0],suiteNS=vm.ns
+     const checkSuite=()=>{
+       if(vm.kind!=='monitor'||vm.ns!==suiteNS||vm.$refs.monitor?.active!=='suite'||!live.has(suiteFeed)||live.size!==1)throw Error('suite navigation or stream changed')
+     }
+     const openSuitePods=[...document.querySelectorAll('.kmon-panel-head button')].find(x=>x.textContent.includes('查看套件 Pod'))
+     openSuitePods.click();await wait()
+     const suiteDrawer=document.querySelector('.el-drawer .kmon-suite-pods')
+     if(!suiteDrawer?.textContent.includes('vmsingle-0')||!suiteDrawer.textContent.includes('node-a'))throw Error('suite pod drawer')
+     checkSuite()
+     suiteFeed.report({data:JSON.stringify({...monitorReport,view:'suite',pods:[...monitorReport.pods,{name:'vmagent-1',ready:false,reason:'ImagePullBackOff'}]})})
+     await wait()
+     if(!suiteDrawer.textContent.includes('ImagePullBackOff'))throw Error('suite pod update')
+     const podFilter=suiteDrawer.querySelector('input')
+     podFilter.value='node-a';podFilter.dispatchEvent(new Event('input'));await wait()
+     if(suiteDrawer.querySelectorAll('tbody tr').length!==1||suiteDrawer.textContent.includes('vmagent-1'))throw Error('suite pod filter')
+     for(const logs of [false,true]){
+       suiteDrawer.querySelectorAll('tbody button')[logs?1:0].click();await wait()
+       if(vm.detail?.metadata.name!=='vmsingle-0'||vm.detailKind!=='pods'||!!vm.container!==logs)throw Error('suite pod inspection')
+       const detail=[...document.querySelectorAll('.el-drawer')].find(x=>x.querySelector('.el-drawer__title')?.textContent.includes('infra-ops-addons / vmsingle-0'))
+       detail.querySelector('.el-drawer__close-btn').click();await wait()
+       checkSuite()
+     }
+     suiteDrawer.closest('.el-drawer').querySelector('.el-drawer__close-btn').click();await wait()
+     checkSuite()
+     await pushMonitor(suiteFeed);await wait()
+     const checksBefore=requests.filter(r=>r.url?.endsWith('/monitor/preflight')).length
+     const openUpgrade=async()=>{[...document.querySelectorAll('.kmon-panel-head button')].find(x=>x.textContent.trim()==='增量升级').click();await wait();await wait()}
+     const delta=()=>document.querySelector('.kmon-upgrade')
+     const clickDelta=async name=>{const b=[...delta().querySelectorAll('button')].find(x=>x.textContent.trim()===name);if(!b||b.disabled)throw Error('missing upgrade button '+name+' '+delta().innerText);b.click();await wait();await wait()}
+     requests.length=0
+     await openUpgrade()
+     if(!delta()?.textContent.includes('adapter.py')||delta().querySelectorAll('tbody tr.selected').length!==2)throw Error('config comparison')
+     await clickDelta('预检所选组件')
+     await clickDelta('确认升级')
+     const configCalls=requests.filter(r=>r.url?.endsWith('/monitor/upgrade')&&r.method==='post')
+     if(configCalls.length!==2||configCalls[0].data.components.join()!=='notify-adapter,alertmanager'||!configCalls[0].data.preview||configCalls[1].data.plan!=='checked'||requests.some(r=>r.url?.includes('/images/')||r.url?.endsWith('/install')))throw Error('config upgrade isolation')
+     await new Promise(r=>setTimeout(r,400))
+     await openUpgrade()
+     delta().querySelectorAll('.el-radio-button')[1].click();await wait();await wait()
+     if(!delta().textContent.includes('registry.example/team/custom')||delta().querySelectorAll('tbody tr.selected').length!==2)throw Error('image comparison')
+     delta().querySelectorAll('tbody tr input')[1].click();await wait()
+     await clickDelta('生成增量提示词')
+     const selectedTargets=requests.find(r=>r.url?.endsWith('/images/prompt'))?.data.upgradeTargets
+     if(Object.keys(selectedTargets).join()!=='vmsingle'||selectedTargets.vmsingle!=='registry.example/team/custom:v1.159.0')throw Error('upgrade prompt scope')
+     await clickDelta('AI 迁移所选镜像')
+     await wait()
+     if(aiStreams.at(-1)?.body.components.join()!=='vmsingle'||!delta().querySelector('.kmon-form > .el-checkbox input').checked)throw Error('incremental AI selection')
+     aiStreams.length=0
+     await clickDelta('预检所选组件')
+     await clickDelta('确认升级')
+     const imageCalls=requests.filter(r=>r.url?.endsWith('/image')&&r.method==='patch')
+     if(imageCalls.length!==2||!imageCalls[0].data.preview||imageCalls[1].data.preview||imageCalls.some(r=>r.data.image!==selectedTargets.vmsingle)||requests.some(r=>r.url?.endsWith('/install')))throw Error('upgrade selection')
+     await new Promise(r=>setTimeout(r,400))
+     requests.length=0
+     const upBtn=[...document.querySelectorAll('.kmon-panel-head button')].find(x=>x.textContent.includes('完整修复'));upBtn.click();await wait();await wait()
+     if(!document.querySelector('.kmon-wizard')||document.querySelector('.kmon-wizard-steps')?.children.length!==4)throw Error('suite wizard dialog')
+     if(!document.querySelector('.kmon-wizard').textContent.includes('私有仓库镜像迁移')||requests.filter(r=>r.url?.endsWith('/monitor/preflight')).length!==checksBefore||requests.some(r=>r.url?.endsWith('/monitor/images/ai/status')))throw Error('duplicate preflight or unexpected Docker check')
+     const visibleDialogBtn=txt=>[...document.querySelectorAll('.el-dialog__footer button')].find(x=>x.textContent.trim()===txt&&x.offsetParent!==null)
+     const visibleDlg=()=>[...document.querySelectorAll('.el-dialog')].find(x=>x.offsetParent!==null)
+     visibleDialogBtn('下一步').click();await wait()
+     if(!visibleDlg()?.textContent.includes('请填写私有仓库地址并点击「生成提示词」'))throw Error('wizard prompt required')
+     const promptRequests=requests.filter(r=>r.url?.endsWith('/monitor/images/prompt')).length
+     const skipBtn=[...document.querySelectorAll('.kmon-migration-row button')].find(x=>x.textContent.includes('跳过提示词'));if(!skipBtn)throw Error('skip prompt button')
+     skipBtn.click();await wait()
+     if(!visibleDlg()?.textContent.includes('存储类 StorageClass'))throw Error('wizard skip prompt')
+     if(requests.filter(r=>r.url?.endsWith('/monitor/images/prompt')).length!==promptRequests)throw Error('skip prompt should not request')
+     visibleDialogBtn('上一步').click();await wait()
+     if(!visibleDlg()?.textContent.includes('已跳过提示词'))throw Error('wizard prompt skipped note')
+     const storageToggle=visibleDlg().querySelector('.kmon-sc-include input')
+     if(!storageToggle)throw Error('storage migration toggle')
+     storageToggle.click();await wait()
+     const migInput=[...document.querySelectorAll('.kmon-migration-row input')].find(x=>(x.getAttribute('placeholder')||'').includes('registry.example.com'))
+     migInput.value='registry.example.com/infra-ops';migInput.dispatchEvent(new Event('input'));await wait()
+     ;[...visibleDlg().querySelectorAll('button')].find(x=>x.textContent.includes('检查项目')).click();await wait()
+     if(!visibleDlg().textContent.includes('项目 infra-ops 已存在'))throw Error('project check')
+     const genMig=[...document.querySelectorAll('.kmon-migration-row button')].find(x=>x.textContent.includes('生成提示词'));genMig.click();await wait();await wait()
+     if(!requests.some(r=>r.url?.endsWith('/monitor/images/prompt')&&r.data?.includeStorage&&r.data?.registry==='registry.example.com/infra-ops'))throw Error('migration prompt request')
+     if(!document.querySelector('.kmon-migration-result')?.textContent.includes('victoria-metrics:v1.159.0'))throw Error('migration render')
+     if(!document.querySelector('.kmon-migration-warnings')?.textContent.includes('使用内置兼容版本'))throw Error('migration warnings')
+     for(const v of ['','registry.example.com/infra-ops']){migInput.value=v;migInput.dispatchEvent(new Event('input'));await wait()}
+     ;[...visibleDlg().querySelectorAll('button')].find(x=>x.textContent.includes('跳过提示词')).click();await wait();await wait()
+
+     if(!visibleDlg()?.textContent.includes('挂载目录')||!document.querySelector('.kmon-sc-editor'))throw Error('wizard storage step')
+     const scBtn=label=>[...visibleDlg().querySelectorAll('button')].find(x=>x.textContent.includes(label))
+
+     if(visibleDlg().textContent.includes('跳过 kubelet')||!visibleDlg().textContent.includes('强制校验 TLS'))throw Error('TLS must be enforced')
+     const scBox=visibleDlg().querySelector('.kmon-sc-editor')
+     if(!scBox||scBox.querySelectorAll('.el-radio-button').length!==3||scBox.querySelector('textarea'))throw Error('storage fields')
+     const scInputs=scBox.querySelectorAll('input.el-input__inner')
+     for (const [i,value] of ['test','nfs.example.com','/data'].entries()){scInputs[i].value=value;scInputs[i].dispatchEvent(new Event('input'))}
+     await wait();visibleDialogBtn('上一步').click();await wait()
+     if(!visibleDlg().querySelector('.kmon-sc-include input')?.checked||visibleDlg().querySelector('.kmon-migration-row input').value!=='registry.example.com/infra-ops')throw Error('migration draft')
+     visibleDialogBtn('下一步').click();await wait()
+     if([...visibleDlg().querySelectorAll('.kmon-sc-editor input.el-input__inner')].map(x=>x.value).join(',')!=='test,nfs.example.com,/data')throw Error('SC draft')
+     scBtn('预检存储类').click();await wait();await wait()
+     const scCalls=()=>requests.filter(r=>r.url?.endsWith('/monitor/storageclass'))
+     if(scCalls().length!==1||!scCalls()[0].data.preview||scCalls()[0].data.type!=='nfs'||scCalls()[0].data.address!=='nfs.example.com'||scCalls()[0].data.mountPath!=='/data')throw Error('SC preview')
+     scBtn('加入安装计划').click();await wait();await wait()
+     if(scCalls().length!==1||visibleDlg().querySelector('.kmon-sc-editor'))throw Error('SC confirmation')
+
+     visibleDialogBtn('下一步').click();await wait();await wait()
+     if(!visibleDlg()?.textContent.includes('镜像拉取 Secret'))throw Error('wizard credentials step')
+     const credServer=[...document.querySelectorAll('.kmon-form-grid input')].find(x=>(x.getAttribute('placeholder')||'').includes('registry.example.com'))
+     const secretInput=()=>visibleDlg().querySelector('input[placeholder="请输入凭据名称"]')
+     if(secretInput()?.value!=='')throw Error('secret name default')
+     secretInput().value='my-secret';secretInput().dispatchEvent(new Event('input'));await wait()
+     visibleDialogBtn('上一步').click();await wait();visibleDialogBtn('下一步').click();await wait()
+     if(secretInput()?.value!=='my-secret')throw Error('secret name draft')
+     secretInput().value='';secretInput().dispatchEvent(new Event('input'));await wait()
+     if(!credServer)throw Error('credential registry placeholder')
+     visibleDialogBtn('下一步').click();await wait();await wait()
+     const execDlg=visibleDlg()
+     if(execDlg?.querySelector('textarea')||!execDlg.textContent.includes('镜像迁移方式'))throw Error('wizard execute step')
+     if(!execDlg.textContent.includes('使用已配置 AI 一键执行')||!execDlg.textContent.includes('不使用 AI（手动导入）'))throw Error('execute migrate mode options')
+     if(!execDlg.textContent.includes('核对安装配置'))throw Error('execute button label')
+     const aiCallBefore=aiStreams.length
+     const aiRunBtn=[...execDlg.querySelectorAll('.kmon-ai-migrate button')].find(x=>x.textContent.includes('AI 一键生成并导入'));if(!aiRunBtn)throw Error('execute ai button')
+     let copiedLog=''
+     Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{copiedLog=text}}})
+     window.mockRuntimeError='Docker 服务未启动'
+     aiRunBtn.click();await new Promise(r=>setTimeout(r,500))
+     if(aiStreams.length!==aiCallBefore||!visibleDlg().querySelector('.el-alert')?.textContent.includes('Docker 服务未启动')||!aiRunBtn.textContent.includes('重新检测并迁移'))throw Error('runtime error missing')
+     visibleDlg().querySelector('.kmon-copy-log').click();await wait()
+     if(!copiedLog.includes('Docker 服务未启动'))throw Error('copy runtime error')
+     window.mockRuntimeError=''
+     aiRunBtn.click();await new Promise(r=>setTimeout(r,120))
+     if(aiStreams.length!==aiCallBefore+1)throw Error('ai stream start')
+     const aiCall=aiStreams.at(-1)
+     if(!aiCall.url.includes('/monitor/images/ai?rev=test')||aiCall.body?.registry!=='registry.example.com/infra-ops'||!aiCall.body?.includeStorage||!aiCall.body.components.includes('nfs-subdir-external-provisioner'))throw Error('ai stream payload '+aiCall.url+' '+JSON.stringify(aiCall.body))
+     if(!visibleDlg()?.querySelector('.kmon-ai-migrate pre')?.textContent.includes('registry.example.com/infra-ops/victoria-metrics:v1.159.0'))throw Error('ai auto import')
+     if(!visibleDlg()?.textContent.includes('2 个镜像已迁移到私有仓库'))throw Error('ai summary render')
+     if(!document.querySelector('.kmon-ai-migrate-log')?.textContent.includes('并发拉取镜像'))throw Error('ai log render')
+     visibleDialogBtn('上一步').click();await wait();visibleDialogBtn('下一步').click();await wait()
+     if(!visibleDlg().querySelector('.kmon-ai-migrate pre')?.textContent.includes('victoria-metrics:v1.159.0')||!visibleDlg().querySelector('.kmon-ai-migrate-log')?.textContent.includes('并发拉取镜像'))throw Error('AI draft')
+     visibleDlg().querySelector('.kmon-copy-log').click();await wait()
+     if(!copiedLog.includes('并发拉取镜像')||!copiedLog.includes('2 个镜像已迁移'))throw Error('copy migration log')
+     const manualRadio=[...document.querySelectorAll('.kmon-migrate-mode-box .el-radio-button')].find(x=>x.textContent.includes('不使用 AI'));if(!manualRadio)throw Error('manual radio')
+     manualRadio.click();await wait()
+     if(!visibleDlg()?.textContent.includes('当前使用手动导入'))throw Error('manual migrate mode')
+     const manualArea=visibleDlg()?.querySelector('textarea');if(!manualArea)throw Error('manual textarea')
+     manualArea.value='{bad';manualArea.dispatchEvent(new Event('input'));await wait()
+     visibleDialogBtn('核对安装配置').click();await wait()
+     if(!visibleDlg()?.textContent.includes('JSON 解析失败'))throw Error('ai json validation')
+     if(requests.some(r=>r.url?.endsWith('/monitor/install')))throw Error('parse error should not install')
+     manualArea.value=JSON.stringify({version:1,registry:'registry.example.com/infra-ops',images:{'nfs-subdir-external-provisioner':'registry.example.com/infra-ops/nfs-subdir-external-provisioner:v4.0.2',vmsingle:'registry.example.com/infra-ops/imported-single:v1',vmalert:'registry.example.com/infra-ops/imported-alert:v1'}});manualArea.dispatchEvent(new Event('input'));await wait()
+     visibleDialogBtn('核对安装配置').click();await new Promise(r=>setTimeout(r,450))
+     const previews=requests.filter(r=>r.url?.endsWith('/monitor/install'))
+     if(previews.length!==1||!previews[0].data.preview||!previews[0].data.preflight||!visibleDlg()?.textContent.includes('套件不会自动扩容'))throw Error('preflight must wait for confirmation')
+     if(!visibleDialogBtn('确认完整修复').disabled || !visibleDlg().textContent.includes('资源风险高'))throw Error('missing risk gate')
+     visibleDlg().querySelector('.kmon-impact input').click();await wait()
+     visibleDialogBtn('确认完整修复').click();await new Promise(r=>setTimeout(r,450))
+     const installs=requests.filter(r=>r.url?.endsWith('/monitor/install'))
+     if(installs.length<2||!installs.some(r=>r.data?.preview===true)||!installs.some(r=>r.data?.preview===false&&r.data?.confirm==='infra-ops-addons'))throw Error('confirm install '+installs.length)
+     if(!installs.every(r=>r.data.newStorage?.mountPath==='/data' && r.data.newStorage.image==='registry.example.com/infra-ops/nfs-subdir-external-provisioner:v4.0.2' && r.data?.images?.vmsingle==='registry.example.com/infra-ops/imported-single:v1'))throw Error('suite image payload')
+     const taskBanner=document.querySelector('.kmon-install-task')
+     if(!taskBanner?.textContent.includes('后台安装任务进行中')||!taskBanner.textContent.includes('正在部署监控组件')||taskBanner.querySelectorAll('.kmon-task-steps li').length!==5||!taskBanner.querySelector('.kmon-task-steps li.running')?.textContent.includes('部署监控组件'))throw Error('background install task banner')
+     requests.length=0
+     const modBtn=[...document.querySelectorAll('.kmon-panel-head button')].find(x=>x.textContent.includes('修改镜像'));modBtn.click();await wait();await wait()
+     const repairDlg=[...document.querySelectorAll('.el-dialog')].find(x=>x.textContent.includes('修改套件镜像'))
+     if(!repairDlg||repairDlg.querySelectorAll('.kmon-wizard-steps > div').length!==2)throw Error('repair wizard dialog')
+     const rBtn=txt=>[...repairDlg.querySelectorAll('.el-dialog__footer button')].find(x=>x.textContent.trim()===txt)
+     const migInput2=repairDlg.querySelector('.kmon-migration-row input')
+     migInput2.value='registry.example.com/infra-ops';migInput2.dispatchEvent(new Event('input'));await wait()
+     const genMig2=[...repairDlg.querySelectorAll('.kmon-migration-row button')].find(x=>x.textContent.includes('生成提示词'));genMig2.click();await wait();await wait()
+     rBtn('下一步').click();await wait();await wait()
+     if(!repairDlg.textContent.includes('手动微调组件镜像'))throw Error('repair execute step')
+     const repInput=repairDlg.querySelector('.kmon-images input');if(!repInput)throw Error('repair manual input')
+     repInput.value='registry.example.com/infra-ops/vmsingle:v2';repInput.dispatchEvent(new Event('input'));await wait()
+     rBtn('校验并更新镜像').click();await new Promise(r=>setTimeout(r,450))
+     const patches=requests.filter(r=>r.method==='patch'&&r.url?.endsWith('/image'))
+     if(patches.length<2||!patches.some(r=>r.data?.preview===true)||!patches.some(r=>r.data?.preview===false&&r.data?.image==='registry.example.com/infra-ops/vmsingle:v2'))throw Error('repair direct update '+patches.length)
+     const unBtn=[...document.querySelectorAll('.kmon-danger-row button')].find(x=>x.textContent.includes('卸载'));unBtn.click();await wait()
+     const unDlg=[...document.querySelectorAll('.el-dialog')].find(x=>x.textContent.includes('卸载集群监控套件'))
+     if(!unDlg?.textContent.includes('infra-ops-addons')||!unDlg.textContent.includes('卸载影响评估'))throw Error('uninstall dialog')
+     const cancelUn=[...unDlg.querySelectorAll('.el-dialog__footer button')].find(x=>x.textContent.trim()==='取消');cancelUn?.click();await wait()
+     requests.length=0
+     check('monitor')
+   }
+   else if(k==='nodes')check('nodes','nodepods','nodeevents')
+   else check(k)
+   if(vm.controllers.includes(k)){
+     const originalInterval=window.setInterval, ticks={}
+     if(k==='statefulsets'){
+       item.spec.volumeClaimTemplates=[{metadata:{name:'disk'},spec:{resources:{requests:{storage:'1Ti'}}}}]
+       sampleStatus=404
+       window.setInterval=(fn,ms,...args)=>{
+         if(ms===20000||ms===60000)ticks[ms]=fn
+         return originalInterval(fn,ms,...args)
+       }
+     }
+     if(k==='deployments'){
+       const spec=item.spec.template.spec
+       spec.volumes=[{name:'data',persistentVolumeClaim:{claimName:'demo'}},{name:'other',persistentVolumeClaim:{claimName:'extra'}},{name:'cfg',configMap:{name:'settings'}}]
+       spec.containers[0].volumeMounts=[{name:'data',mountPath:'/data'},{name:'cfg',mountPath:'/etc/settings'}]
+       spec.initContainers=[{name:'setup',volumeMounts:[{name:'data',mountPath:'/input/'+'x'.repeat(120),readOnly:true}]}]
+     }
+     vm.inspect(item);await wait()
+     const tabs=document.querySelectorAll('.kr .kr-tab')
+     if(document.querySelector('.kw-main.kr').innerText.includes('发布状态与版本对比'))throw Error('obsolete workload action')
+     if(tabs.length!==5||document.querySelectorAll('.kr-tab-count').length!==3)throw Error('workload tabs')
+     if([...tabs].some(t=>t.offsetWidth>t.parentElement.clientWidth))throw Error('tab overflow')
+     if(k==='deployments'){
+       const img=document.querySelector('.kr-tl-idle')?.closest('.kr-tl-card').querySelector('code')
+       if(!img||img.hasAttribute('title'))throw Error('historical image')
+       const oldCopy=window.copyText
+       let copied=''
+       window.copyText=v=>copied=v
+       img.dispatchEvent(new PointerEvent('pointerover',{bubbles:true}))
+       await new Promise(resolve=>setTimeout(resolve,310))
+       if(document.querySelector('#infra-tip')?.innerText!==item.spec.template.spec.containers[0].image)throw Error('history tooltip')
+       const name=img.closest('.kr-tl-card').querySelector('strong')
+       name.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))
+       if(copied!==name.innerText)throw Error('shared tooltip copy')
+       img.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))
+       img.click();img.click();img.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))
+       window.copyText=oldCopy
+       if(copied!==item.spec.template.spec.containers[0].image||document.querySelector('#infra-tip'))throw Error('full image copy')
+       tabs[3].click();await wait()
+       const storage=document.querySelector('.kr-store-tab'), entries=storage.querySelectorAll('.kr-list button')
+       if(entries.length!==3||!['2 GiB','3 GiB','768 MiB','25%','只读','读写'].every(s=>storage.innerText.includes(s)))throw Error('PVC details '+storage.innerText)
+       if(storage.querySelectorAll('.kst-row:not(.labels)').length!==2||[storage,storage.querySelector('.kst-detail')].some(e=>e.scrollWidth>e.clientWidth+2))throw Error('mount layout')
+       entries[1].click();await wait()
+       if(!storage.innerText.includes('暂无用量采样')||!storage.innerText.includes('1 TiB'))throw Error('PVC no data')
+       const search=storage.querySelector('input')
+       search.value='/etc/settings';search.dispatchEvent(new Event('input'));await wait()
+       if(storage.querySelectorAll('.kr-list button').length!==1||!storage.innerText.includes('查看配置'))throw Error('config filter')
+       tabs[4].click();await wait()
+       if(!tabs[4].closest('.is-active'))throw Error('metadata tab')
+       if(!document.querySelector('.kmd-label code')||!document.querySelector('.kmd-image code'))throw Error('metadata labels')
+       const nav=tabs[4].closest('.el-tabs__nav')
+       if(parseInt(nav.style.getPropertyValue('--kr-left'))!==tabs[4].parentElement.offsetLeft||!nav.style.getPropertyValue('--kr-width'))throw Error('work tab slider')
+       tabs[1].click();await wait()
+       const svc=document.querySelector('.ksv.kr-grid')
+       if(!svc?.classList.contains('ksv-single')||svc.querySelectorAll('.kr-pod').length!==8||!svc.textContent.includes('7 / 8 就绪')||!svc.textContent.includes('调整端口'))throw Error('inline services '+svc?.textContent+' '+errors.join())
+       if(!svc.querySelector('.ksv-detail').textContent.includes('10.0.0.4')||svc.scrollWidth>svc.clientWidth+1)throw Error('backend priority or layout')
+       svc.querySelectorAll('.kr-pod')[1].click();await wait()
+       if(!svc.querySelector('.ksv-detail').textContent.includes('10.0.0.1')||vm.tool||vm.detail)throw Error('backend should stay inline')
+       multipleServices=true
+       svc.querySelector('.ksv-title button').click();await wait()
+       const choices=svc.querySelectorAll('.ksv-choice')
+       if(choices.length!==2)throw Error('service choices')
+       choices[1].click();await wait()
+       if(!document.querySelector('.ksv-detail').textContent.includes('second.default.svc')||document.querySelector('.ksv .kr-pod')||vm.tool)throw Error('service switch')
+       multipleServices=false
+       tabs[0].click();await wait()
+     }
+     window.setInterval=originalInterval
+     check(k,'events','pods',k==='deployments'?'replicasets':'controllerrevisions')
+     if(k==='daemonsets'&&!document.querySelector('.kr-vm-help'))throw Error('missing VM guidance')
+     if(k==='daemonsets'){
+       await switchView(document.querySelector('.kr-vm-help button'),'enter')
+       check('monitor')
+       await switchView(document.querySelector('.kmon-back'),'return')
+       if(vm.kind!==k||vm.controller?.metadata.uid!==item.metadata.uid||!document.querySelector('.kr-vm-help'))throw Error('return to workload details')
+       check(k,'events','pods','controllerrevisions')
+     }
+     if(k==='statefulsets'){
+       const runtime=()=>document.querySelector('.kw-main.kr').textContent
+       const spec=document.querySelector('.kr-spec')
+       spec.querySelector('summary').click();await wait()
+       if(!['50 毫核','8 核','2 GiB','8 GiB','只读'].every(s=>spec.innerText.includes(s))||spec.scrollWidth>spec.clientWidth+2)throw Error('resource layout '+spec.innerText)
+       document.querySelector('.kr-row-actions .kenv-open').click();await wait()
+       const env=document.querySelector('.kenv')
+       if(Math.abs(env.offsetWidth-innerWidth*.75)>4||getComputedStyle(env.querySelector('code')).whiteSpace!=='nowrap')throw Error('env width or wrapping '+env.offsetWidth)
+       const longName=[...env.querySelectorAll('.kenv-name')].find(b=>b.textContent.startsWith('LONG_'))
+       const longRow=longName.closest('.kenv-row'),list=env.querySelector('.kenv-list')
+       if(list.scrollWidth>list.clientWidth+1||longName.scrollWidth<=longName.clientWidth||longRow.querySelector('button').getBoundingClientRect().right>list.getBoundingClientRect().right)throw Error('env overflow')
+       const oldCopy=window.copyText,copies=[]
+       window.copyText=v=>copies.push(v)
+       longName.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))
+       longRow.querySelector('button').click()
+       window.copyText=oldCopy
+       if(copies[0]!=='LONG_'+'X'.repeat(240)||copies[1]!=='abc'.repeat(400))throw Error('env copy')
+       if(!env||!['production','status.hostIP','db-ref / pass','CFG_*','settings'].every(s=>env.innerText.includes(s))||env.innerText.includes('mock-hidden'))throw Error('env '+env?.innerText)
+       const input=env.querySelector('input')
+       input.value='MODE';input.dispatchEvent(new Event('input'));await wait()
+       if(env.querySelectorAll('.kenv-row').length!==2)throw Error('env filter')
+       env.querySelector('.el-dialog__headerbtn').click();await wait()
+       const filterPods=async q=>{const s=document.querySelector('.kr-pod-search');s.value=q;s.dispatchEvent(new Event('input'));await wait()}
+       await filterPods('DMO')
+       if(!document.querySelector('.kr-rail-pods .kr-pod.on'))throw Error('pod subsequence')
+       await filterPods('omd')
+       if(document.querySelector('.kr-focus')||document.querySelector('.kr-rail-pods .kr-pod'))throw Error('pod filter mismatch')
+       await filterPods('')
+       await ticks[20000]();await wait()
+       if(/HTTP 404|暂无历史采样/.test(runtime()))throw Error('no samples should stay quiet')
+       sampleStatus=403;await ticks[20000]();await wait()
+       if(!runtime().includes('HTTP 403'))throw Error('metrics permission error hidden')
+       sampleStatus=200;await ticks[20000]();ticks[60000]();await wait()
+       if(runtime().includes('HTTP 403')||!runtime().includes('123'))throw Error('metrics did not recover')
+       sampleStatus=0
+       const line=document.querySelector('.kr-incident-list')?.textContent||''
+       if(!line.includes('OOMKilled')||!line.includes('probe failed')||line.includes('wrong container')||document.querySelectorAll('.kr-plot').length!==2)throw Error('timeline '+line)
+     }
+     if(k==='statefulsets'){
+       tabs[3].click();await wait()
+       const area=document.querySelector('.kr-store-tab')
+       ;[...area.querySelectorAll('.kr-list button')].find(b=>b.innerText.includes('disk')).click();await wait()
+       area.querySelector('.kst-ref button').click();await wait()
+       if(!area.querySelector('.kst-detail').innerText.includes('1 TiB')||!area.querySelector('.kst-detail').innerText.includes('extra'))throw Error('template claim')
+       tabs[0].click();await wait()
+       delete item.spec.volumeClaimTemplates
+     }
+     if(k==='deployments'){
+       const spec=item.spec.template.spec
+       delete spec.volumes;delete spec.containers[0].volumeMounts;delete spec.initContainers
+     }
+     document.querySelector('.kr-edit-image').click();await wait()
+     const box=document.querySelector('.kr-image.el-dialog')
+     if(box.querySelector('.el-dialog__body').offsetWidth<box.offsetWidth*.85)throw Error('dialog width')
+     const input=document.querySelector('.kr-image-address .el-input__inner')
+     if(!document.querySelector('.kr-tags').textContent.includes('标签 · 3'))throw Error('tag loading')
+     const picker=document.querySelector('.kr-tag-picker input')
+     picker.click();picker.focus();picker.value='v10';picker.dispatchEvent(new Event('input',{bubbles:true}));await wait()
+     const option=[...document.querySelectorAll('.el-select-dropdown__item')].find(el=>el.textContent.trim()==='v10')
+     if(!option)throw Error('tag option')
+     option.click();await wait()
+     if(input.value!=='registry.example:5000/team/demo:v10')throw Error('tag address '+input.value)
+     input.value='demo:v2';input.dispatchEvent(new Event('input'));await wait()
+     const submit=()=>document.querySelector('.kr-image .el-dialog__footer button:last-child').click()
+     submit();await wait()
+     if(requests.at(-1)?.data?.preview!==true)throw Error('image preview')
+     submit();await wait()
+     if(requests.at(-1).data.preview!==false||requests.at(-1).data.container!=='app'||requests.at(-1).data.image!=='demo:v2')throw Error('image confirm')
+     requests.length=0
+   }
+ }
+ vm.select('pods');vm.select('services');await wait();check('services')
+ const service=[...live][0]
+ service.delta({data:JSON.stringify({type:'MODIFIED',object:{...item,metadata:{...item.metadata,name:'updated'}}})})
+ if(vm.rows[0].metadata.name!=='updated')throw Error('delta')
+ vm.select('jobs');await wait();check('jobs')
+ service.delta({data:JSON.stringify({type:'DELETED',object:item})})
+ if(!vm.rows.length)throw Error('stale event')
+ vm.close();await wait();check();testingFeeds=false
+ vm.active=cluster
+ for(const k of Object.keys(vm.kinds)){
+   vm.kind=k;vm.rows=k==='home'?[]:[item];vm.nodeDetail=k==='nodes'?item:null
+   await wait()
+   if(k==='configmaps'){
+     vm.rows=[{...item,data:{'alpha.yml':'first','demo.yaml':'test: true\nline: two'},binaryData:{'file.bin':'YWJj'}}]
+     vm.filter='demo.yaml';await wait()
+     const board=document.querySelector('.kcf')
+     if(!board?.querySelector('.kcf-code')?.innerText.includes('line: two'))throw Error('config keys '+errors.join())
+     const find=board.querySelector('input')
+     find.value='two';find.dispatchEvent(new Event('input'));await wait()
+     if(!board.querySelector('.hit.active')||board.scrollWidth>board.clientWidth+1)throw Error('config search or width')
+     board.querySelector('.kcf-edit').click();await wait()
+     if(!document.querySelector('.ko-dialog textarea')?.value.includes('line: two'))throw Error('config editor '+errors.join())
+     document.querySelector('.ko-dialog .el-dialog__footer button').click();await wait()
+     if(vm.tool)throw Error('config cancel')
+     board.querySelectorAll('.kcf-keys button')[2].click();await wait()
+     if(board.querySelector('.kcf-edit'))throw Error('binary editor')
+     vm.filter='';await wait()
+     board.querySelector('.kcf-head button').click()
+   }else if(['jobs','cronjobs','events','secrets','persistentvolumeclaims','ingresses'].includes(k)){
+     const card=document.querySelector('.ko-open')
+     if(!card)throw Error('missing '+k)
+     card.click()
+   }else if(vm.controllers.includes(k)){
+     vm.controller=item;await wait()
+     if(!document.querySelector('.kr-rail-history')||vm.tool)throw Error('workload history '+k)
+   }else if(['nodes','services'].includes(k))vm.tools(k,item)
+   await wait()
+   if(vm.tool){
+     const inspector=document.querySelector('.ko-drawer')
+     if(!inspector)throw Error('drawer '+k)
+     if(k==='services'){
+       if(inspector.querySelectorAll('.ksv-row').length!==9)throw Error('service rows '+inspector.innerText)
+       inspector.querySelector('.ksv-backends .ksv-title button').click();await wait()
+       if(inspector.querySelectorAll('.ksv-row').length!==2)throw Error('service issues')
+     }
+     if(k==='nodes'){
+       if(document.body.innerText.includes('列表对比')||inspector.querySelectorAll('.knm-row').length!==57)throw Error('maintenance rows')
+       const scroll=inspector.querySelector('.knm-pods')
+       if(scroll.scrollHeight<=scroll.clientHeight||scroll.clientHeight<160)throw Error('node list scroll '+scroll.clientHeight)
+       if(innerHeight>=900&&Math.abs(innerHeight-scroll.getBoundingClientRect().bottom)>55)throw Error('node list bottom '+scroll.getBoundingClientRect().bottom)
+       inspector.querySelectorAll('.knm .ko-toolbar button[aria-pressed]')[1].click();await wait()
+       if(inspector.querySelectorAll('.knm-row').length!==2||!inspector.innerText.includes('等待禁止调度'))throw Error('maintenance candidate')
+       const body=inspector.querySelector('.el-drawer__body'),panel=inspector.querySelector('.knm-drain')
+       if(body.getBoundingClientRect().bottom-panel.getBoundingClientRect().bottom>28)throw Error('node drawer unused height')
+       inspector.querySelector('.knm-start').click();await wait()
+       const submitDrain=()=>document.querySelector('.ko-dialog .el-dialog__footer button:last-child').click()
+       if(!document.querySelector('.knm-queue')?.innerText.includes('ReplicaSet')||document.querySelector('.knm-queue').innerText.includes('DaemonSet')||requests.length)throw Error('drain review')
+       submitDrain();await wait()
+       if(!requests[0]?.url.endsWith('/cordon')||!requests[0].data.preview)throw Error('drain preview')
+       drainCordon=true;submitDrain();await wait()
+       if(requests.length!==2||requests[1].data.preview||!document.querySelector('.knm-queue'))throw Error('drain cordon')
+       submitDrain();await wait()
+       if(!requests[2]?.url.endsWith('/evict')||!requests[2].data.preview||requests[2].data.uid!=='ReplicaSet')throw Error('drain eviction preview')
+       submitDrain();await wait()
+       if(requests.length!==4||requests[3].data.preview||!inspector.innerText.includes('已提交 1 个驱逐请求'))throw Error('drain eviction')
+       drainCordon=false;requests.length=0
+     }
+     const action=inspector.querySelector('.ko-toolbar button')
+     if(action){action.click();await wait();if(!document.querySelector('.ko-dialog'))throw Error('dialog '+k)
+       if(k==='nodes'){
+         const submit=()=>document.querySelector('.ko-dialog .el-dialog__footer button:last-child').click()
+         submit();await wait()
+         if(requests.length!==1||requests[0].data.preview!==true)throw Error('preview')
+         submit();await wait()
+         if(requests.length!==2||requests[1].data.preview!==false)throw Error('confirm '+requests.map(r=>r.url+' '+r.data?.preview).join())
+       }}
+   }
+   vm.tool=null;vm.controller=null;await wait()
+ }
+ vm.kind='events';vm.tools('events',{...item,involvedObject:{kind:'Deployment',name:'demo',uid:'a'}});await wait()
+ document.querySelector('.ko-drawer section button').click();await wait()
+ if(vm.kind!=='deployments'||vm.tool||!document.querySelector('.kr-rail-history'))throw Error('event workload navigation '+errors.join())
+ vm.controller=null
+ vm.kind='pods';vm.change(item,'delete');await wait()
+ const submitDelete=()=>document.querySelector('.km-confirm .el-dialog__footer button:last-child').click()
+ submitDelete();await wait()
+ if(requests.at(-1).params.preview!==true)throw Error('delete preview')
+ submitDelete();await wait()
+ if(requests.at(-1).params.preview!==false||requests.at(-1).params.uid!=='a')throw Error('UID')
+ out.textContent=errors.length?errors.join('|'):'PASS '+Object.keys(vm.kinds).length
+})().catch(e=>out.textContent=e.stack+' '+errors.join('|'))
+</script>

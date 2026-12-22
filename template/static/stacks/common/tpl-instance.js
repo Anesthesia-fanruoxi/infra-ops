@@ -16,15 +16,15 @@
       <el-button v-if="caDownloadAvailable" size="small" type="primary" plain @click="downloadCa">下载 CA 证书</el-button>
       <el-button size="small" :disabled="busyInst(instDetail) || instDetail.status==='uninstalled'" @click="openScaleOut(instDetail)">扩容</el-button>
       <el-button size="small" :disabled="busyInst(instDetail) || instDetail.status==='uninstalled' || activeInstHosts(instDetail).length<2" @click="openScaleIn(instDetail)">缩容</el-button>
-      <el-button v-if="isPlatformStack(instDetail)" size="small" :disabled="busyInst(instDetail) || instDetail.status==='uninstalled'" :title="unusedCompsOf(instDetail).length ? '加装尚未安装的组件' : '所有组件均已安装'" @click="openAddComp(instDetail)">加装组件</el-button>
-      <el-button v-if="isPlatformStack(instDetail)" size="small" :disabled="busyInst(instDetail) || instDetail.status==='uninstalled'" :title="removableCompsOf(instDetail).length ? '按组件卸载' : '没有可单独卸载的组件'" @click="openRemoveComp(instDetail)">卸载组件</el-button>
+      <el-button v-if="isPlatformStack(instDetail)" size="small" :disabled="busyInst(instDetail) || instDetail.status==='uninstalled'" :data-infra-tip="unusedCompsOf(instDetail).length ? '加装尚未安装的组件' : '所有组件均已安装'" @click="openAddComp(instDetail)">加装组件</el-button>
+      <el-button v-if="isPlatformStack(instDetail)" size="small" :disabled="busyInst(instDetail) || instDetail.status==='uninstalled'" :data-infra-tip="removableCompsOf(instDetail).length ? '按组件卸载' : '没有可单独卸载的组件'" @click="openRemoveComp(instDetail)">卸载组件</el-button>
       <el-button v-if="instDetail.status==='failed' || instDetail.status==='partial'" size="small" type="warning" plain :disabled="busyInst(instDetail)" @click="purgeInstance(instDetail)">清理残留</el-button>
     </div>
     <div class="drawer-sec-title"><span>成员节点</span><span class="stk-inst-mem-count">{{(instDetail.hosts||[]).filter(x => x.status!=='removed').length}} 台</span></div>
     <div class="stk-inst-mem-grid">
       <div class="stk-inst-mem-card" v-for="h in (instDetail.hosts||[]).filter(x => x.status!=='removed')" :key="h.id" :class="h.role === 'master' ? 'is-master' : ''">
         <div class="stk-inst-mem-top">
-          <span class="stk-inst-mem-name" :title="h.host_name">{{h.host_name}}</span>
+          <span class="stk-inst-mem-name" :data-infra-value="memberNames[h.host_id] || h.host_name">{{memberNames[h.host_id] || h.host_name}}</span>
           <el-tag size="small" :type="h.role === 'master' ? 'primary' : 'info'" effect="light">{{roleLabel(h.role)}}</el-tag>
         </div>
         <div class="mono stk-inst-mem-ip">{{h.host_ip}}</div>
@@ -41,9 +41,9 @@
         <span>角色计划</span>
         <span v-if="instPlan" class="stk-inst-plan-meta">rev {{instPlan.rev}} · {{instPlan.ha ? 'HA' : '单机'}} · <span class="mono">{{planTime(instPlan.generated_at)}}</span></span>
         <span class="stk-inst-mem-count">
-          <el-tooltip v-if="instReady(instDetail)" content="部署已完成，角色计划已定型，不支持重新规划" placement="top">
+          <infra-tip v-if="instReady(instDetail)" content="部署已完成，角色计划已定型，不支持重新规划" placement="top">
             <span><el-button v-if="instPlan" size="small" text type="primary" disabled>重新规划</el-button></span>
-          </el-tooltip>
+          </infra-tip>
           <el-button v-else-if="instPlan" size="small" text type="primary" @click="replanInst">重新规划</el-button>
           <span v-else class="faint">加载中…</span>
         </span>
@@ -52,7 +52,7 @@
         <div v-for="h in instPlan.hosts" :key="h.host_ip" class="stk-inst-plan-row">
           <span class="mono stk-inst-plan-ip">{{h.host_ip}}</span>
           <div class="stk-inst-plan-chips">
-            <span v-for="(r, i) in h.roles" :key="i" class="stk-inst-plan-chip" :class="[r.source==='manual' ? 'is-manual' : 'is-auto', roleTextClass(r)]" :title="r.source==='manual' ? '手动指定' : '自动分配'">{{r.label}}</span>
+            <span v-for="(r, i) in h.roles" :key="i" class="stk-inst-plan-chip" :class="[r.source==='manual' ? 'is-manual' : 'is-auto', roleTextClass(r)]" :data-infra-value="r.source==='manual' ? '手动指定' : '自动分配'">{{r.label}}</span>
             <span v-if="!(h.roles||[]).length" class="faint">—</span>
           </div>
         </div>

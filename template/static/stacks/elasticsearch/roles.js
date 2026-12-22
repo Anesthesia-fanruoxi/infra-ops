@@ -230,18 +230,18 @@
             </div>
           </td>
           <td v-for="d in defs" :key="d.key" class="stk-es-mx-cell">
-            <el-tooltip :content="d.hint" placement="top" :disabled="!d.hint">
+            <infra-tip :content="d.hint" placement="top" :disabled="!d.hint">
               <el-checkbox size="small"
                 :model-value="selectedOf(h, d)" :disabled="disabledOf(h, d)"
                 @change="val => toggleRole(h, d, val)" />
-            </el-tooltip>
+            </infra-tip>
           </td>
           <td class="stk-es-mx-cnt">
             <template v-if="rolesOf(h.id).length">
               <span class="stk-es-mx-cnt-n">{{rolesOf(h.id).length}}</span>
               <span v-if="rolesOf(h.id).filter(isData).length > 1" class="stk-es-role-io-warn">I/O</span>
             </template>
-            <span v-else class="stk-es-mx-auto" title="未勾选：按数据节点自动部署，可在角色计划预览中确认">自动</span>
+            <span v-else class="stk-es-mx-auto" data-infra-tip="未勾选：按数据节点自动部署，可在角色计划预览中确认">自动</span>
           </td>
         </tr>
       </tbody>

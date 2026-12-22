@@ -26,10 +26,10 @@ import (
 	docsapi "infra-ops/api/tool/docs"
 	esapi "infra-ops/api/tool/es"
 	hostsecapi "infra-ops/api/tool/hostsec"
+	k8s "infra-ops/api/tool/k8s"
 	linuxpatchapi "infra-ops/api/tool/linuxpatch"
 	metricsapi "infra-ops/api/tool/metrics"
 	mysqlapi "infra-ops/api/tool/mysql"
-	k8s "infra-ops/api/tool/k8s"
 	nacosapi "infra-ops/api/tool/nacos"
 	redisapi "infra-ops/api/tool/redis"
 	regapi "infra-ops/api/tool/registry"
@@ -94,7 +94,7 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 
 	// 业务接口（桌面单机模式，无鉴权）
 	protected := r.Group("/api")
-	k8s.Register(protected.Group("/k8s"), deps.CryptoService)
+	k8s.Register(protected.Group("/k8s"), deps.CryptoService, deps.Settings)
 
 	// 凭据管理
 	credRepo := repo.NewCredentialRepo()
@@ -131,6 +131,8 @@ func Setup(staticFS fs.FS, deps Deps) *gin.Engine {
 		hosts.PUT("/:id", hostHandler.Update)
 		hosts.DELETE("/:id", hostHandler.Delete)
 		hosts.POST("/:id/test", hostHandler.Test)
+		hosts.POST("/:id/ssh", hostHandler.Terminal)
+		hosts.POST("/:id/ssh/control", hostHandler.TerminalControl)
 		hosts.GET("/:id/installs", hostHandler.Installs)
 		hosts.GET("/:id/clusters", hostHandler.Clusters)
 		hosts.GET("/:id/services", overview.NewServiceHandler(hostHandler.TplRepo()).HostList)

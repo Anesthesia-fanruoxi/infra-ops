@@ -24,6 +24,9 @@
   <script src="/static/error_notice.js"></script>
   <!-- 公共一键复制（DDL / 命令 / 报告代码块共用；所有浏览器 API 都在函数体内取用） -->
   <script src="/static/clipboard.js"></script>
+  <script src="/static/query-list.js"></script>
+  <script src="/static/host-list.js"></script>
+  <script src="/static/infra-tip.js"></script>
   <!-- SQL 语法高亮（MySQL 表详情 DDL / 慢日志语句共用） -->
   <script src="/static/sql_highlight.js"></script>
   <!-- 共享 Markdown 渲染（主机安全的 AI 报告与文档速览共用，必须先于页面脚本装载） -->
@@ -37,6 +40,7 @@
   <!-- 平台 MySQL 连接选择器：部署中心与套件向导共用同一个组件（必须早于两者装载） -->
   <script src="/static/mysql_conn_select.js"></script>
   <script src="/static/pages/overview.js"></script>
+  <script src="/static/pages/host-terminal.js"></script>
   <script src="/static/pages/hosts.js"></script>
   <script src="/static/pages/credentials.js"></script>
   <script src="/static/pages/audit.js"></script>
@@ -186,9 +190,16 @@
   <script src="/static/vendor/xterm.js"></script>
   <script src="/static/vendor/addon-fit.js"></script>
   <script src="/static/pages/k8s-container.js"></script>
-  <script src="/static/pages/k8s-controller.js"></script>
+  <script src="/static/pages/k8s-monitor-chart.js"></script>
+  <script src="/static/pages/k8s-monitor-panels.js"></script>
+  <script src="/static/pages/k8s-monitor-alerts.js"></script>
+  <script src="/static/pages/k8s-monitor-suite.js"></script>
+  <script src="/static/pages/k8s-monitor.js"></script>
+<script src="/static/pages/k8s-controller.js"></script>
+  <script src="/static/pages/k8s-tools.js"></script>
   <script src="/static/pages/k8s.js"></script>
   <link rel="stylesheet" href="/static/pages/k8s.css">
+  <link rel="stylesheet" href="/static/pages/k8s-monitor.css">
   <script src="/static/app.js"></script>
 </body>
 </html>

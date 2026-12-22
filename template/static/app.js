@@ -21,49 +21,9 @@ api.interceptors.response.use(
   }
 )
 window.api = api
+
 // 未捕获异常 / 未处理 Promise 拒绝同样要跳出来，否则界面只表现为「点了没反应」
 if (window.ErrorNotice) window.ErrorNotice.attachGlobalHooks()
-
-// 主机展示：列表页优先用巡检 hostname，其它页面若只读 name 就会和列表不一致。
-// 统一走这两个助手，部署 / 套件 / 概览 / 安全等勾选区与主机管理同口径。
-window.hostInfo = (row) => {
-  if (!row || !row.info_json || row.info_json === '{}') return null
-  try {
-    return typeof row.info_json === 'string' ? JSON.parse(row.info_json) : row.info_json
-  } catch (e) { return null }
-}
-window.hostDisplayName = (row) => {
-  if (!row) return ''
-  const hn = window.hostInfo(row)?.hostname
-  const fromProbe = hn && String(hn).trim()
-  return fromProbe || String(row.name || '').trim() || String(row.ip || '')
-}
-window.hostMatchesKeyword = (row, kw) => {
-  const k = String(kw || '').toLowerCase().trim()
-  if (!k) return true
-  return String(window.hostDisplayName(row)).toLowerCase().includes(k)
-    || String(row?.name || '').toLowerCase().includes(k)
-    || String(row?.ip || '').toLowerCase().includes(k)
-    || String(row?.tag || '').toLowerCase().includes(k)
-}
-
-// 主机排序比较器：展示名字典序（忽略大小写）；IP 按数值八位组比较，非法段排最后
-window.cmpHostName = (a, b) => {
-  const x = String(window.hostDisplayName(a) || a?.name || '').toLowerCase()
-  const y = String(window.hostDisplayName(b) || b?.name || '').toLowerCase()
-  if (x === y) return (a?.id || 0) - (b?.id || 0)
-  return x < y ? -1 : 1
-}
-window.cmpHostIP = (a, b) => {
-  const pa = String(a?.ip || '').trim().split('.')
-  const pb = String(b?.ip || '').trim().split('.')
-  const octet = s => (/^\d+$/.test(s) && +s < 256) ? +s : 999
-  for (let i = 0; i < 4; i++) {
-    const d = octet(pa[i] ?? '') - octet(pb[i] ?? '')
-    if (d) return d
-  }
-  return (a?.id || 0) - (b?.id || 0)
-}
 
 // 图标库
 const ICONS = {
@@ -121,12 +81,18 @@ const app = createApp({
     <app-layout :current-page="activePage" :tabs="openTabs" :version="version"
       @nav="navigate" @close-tab="closeTab" @refresh-tab="refreshTab">
       <div v-for="t in openTabs" :key="t.name + '#' + (pageVers[t.name]||0)" v-show="t.name===activePage" class="page-fade">
-        <component :is="'page-' + t.name" :page="t.name" :version-data="versionData" @navigate="navigate" />
+        <component :is="'page-' + t.name" v-bind="pageProps(t.name)" :page="t.name" :version-data="versionData" @navigate="navigate" />
       </div>
     </app-layout>
   `,
   setup() {
     const activePage = ref('overview')
+    // v-show 切换不会再触发 mounted。只给声明了 pageActive 的页面传入可见状态。
+    const pageProps = name => {
+      const props = app.component('page-' + name)?.props
+      const declared = Array.isArray(props) ? props.includes('pageActive') : props?.pageActive
+      return declared ? { pageActive: name === activePage.value } : {}
+    }
     const openTabs = ref([{ name: 'overview' }])
     const pageVers = ref({}) // 每个标签页的重挂载计数：+1 即强制该页重新加载
     const version = ref('')
@@ -163,12 +129,13 @@ const app = createApp({
       location.hash = '#/' + page
     }
 
-    return { activePage, openTabs, pageVers, ensureTab, closeTab, refreshTab, version, versionData, handleRoute, navigate, loadVersion, ICONS }
+    return { activePage, pageProps, openTabs, pageVers, ensureTab, closeTab, refreshTab, version, versionData, handleRoute, navigate, loadVersion, ICONS }
   }
 })
 
 // 全局中文语言包（vendor/element-plus-zh-cn.min.js）：日期选择器/分页等组件文案走中文
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn })
+app.component('infra-tip',window.InfraTip)
 // 注册全部图标为全局组件（支持 prefix-icon="Lock" 等字符串引用）
 for (const [name, comp] of Object.entries(ElementPlusIconsVue)) {
   app.component(name, comp)
@@ -232,20 +199,20 @@ app.component('app-layout', {
       <!-- 无边框窗口的自绘控制（仅桌面模式；浏览器调试隐藏）。最大化/还原两枚图标
            的互斥显示由 CSS 按 html[data-win-maximised] 切换（wails-shim.js 维护该属性） -->
       <div class="win-ctls" v-if="winDesktop">
-        <button class="win-ctl" title="最小化" @click="winMin"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M2.5 6h7"/></svg></button>
-        <button class="win-ctl" title="最大化 / 还原" @click="winMax">
+        <button class="win-ctl" data-infra-tip="最小化" @click="winMin"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M2.5 6h7"/></svg></button>
+        <button class="win-ctl" data-infra-tip="最大化 / 还原" @click="winMax">
           <svg class="win-ico-max" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.1"><rect x="2.5" y="2.5" width="7" height="7" rx="1.2"/></svg>
           <svg class="win-ico-restore" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M4.4 2.1h3.7c1 0 1.8.8 1.8 1.8v3.7"/><rect x="2.1" y="4.4" width="5.5" height="5.5" rx="1.2"/></svg>
         </button>
-        <button class="win-ctl win-ctl-close" title="关闭窗口" @click="winClose"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M3 3l6 6M9 3l-6 6"/></svg></button>
+        <button class="win-ctl win-ctl-close" data-infra-tip="关闭窗口" @click="winClose"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M3 3l6 6M9 3l-6 6"/></svg></button>
       </div>
     </div>
     <div class="tab-bar">
       <div v-for="t in tabs" :key="t.name" class="tab-item" :class="{active:t.name===currentPage}" @click="$emit('nav',t.name)">
         <span class="tab-label">{{tabTitle(t.name)}}</span>
         <span class="tab-actions">
-          <el-icon class="tab-btn" title="重新加载本页" @click.stop="$emit('refresh-tab',t.name)"><Refresh /></el-icon>
-          <el-icon class="tab-btn" title="关闭标签页" @click.stop="$emit('close-tab',t.name)"><Close /></el-icon>
+          <el-icon class="tab-btn" data-infra-tip="重新加载本页" @click.stop="$emit('refresh-tab',t.name)"><Refresh /></el-icon>
+          <el-icon class="tab-btn" data-infra-tip="关闭标签页" @click.stop="$emit('close-tab',t.name)"><Close /></el-icon>
         </span>
       </div>
     </div>
@@ -310,7 +277,7 @@ app.component('page-settings', window.SettingsPage)
 
 const clusterID = Number(new URLSearchParams(location.search).get('cluster'))
 if (clusterID > 0) {
-  createApp(window.ClusterPage, { standalone: clusterID }).use(ElementPlus).mount('#app')
+  createApp(window.ClusterPage, { standalone: clusterID }).use(ElementPlus).component('infra-tip',window.InfraTip).mount('#app')
 } else {
 const root = app.mount('#app')
 

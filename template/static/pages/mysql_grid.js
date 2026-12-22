@@ -44,7 +44,7 @@ window.MySQLGrid = {
       <tbody>
         <tr v-for="(row, ri) in result.rows" :key="ri">
           <td class="mysql-rownum">{{ ri + 1 }}</td>
-          <td v-for="(v, ci) in row" :key="ci" :class="{ 'is-null': v === null }" :title="cellText(v)" @dblclick="copyCell(v)">
+          <td v-for="(v, ci) in row" :key="ci" :class="{ 'is-null': v === null }" :data-infra-tip="cellText(v)" @dblclick="copyCell(v)">
             <span v-if="v === null" class="mysql-null">NULL</span>
             <span v-else class="mysql-cell">{{ cellText(v) }}</span>
           </td>

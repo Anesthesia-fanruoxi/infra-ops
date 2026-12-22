@@ -31,9 +31,8 @@ window.EsDiscover = {
         <svg :viewBox="'0 0 680 ' + histH" preserveAspectRatio="none" class="es-hist-svg"
              @mousedown="dragStart" @mousemove="dragMove" @mouseup="dragEnd">
           <g v-for="(b,i) in histBars" :key="i">
-            <rect :x="b.x" :y="histH - b.h" :width="b.w" :height="b.h" class="es-hist-bar">
-              <title>{{fmtBucket(b.bucket)}} · {{b.bucket.doc_count}} 条</title>
-            </rect>
+            <rect :x="b.x" :y="histH - b.h" :width="b.w" :height="b.h" class="es-hist-bar"
+              :data-infra-value="fmtBucket(b.bucket)+' · '+b.bucket.doc_count+' 条'"/>
           </g>
           <rect v-if="dragX1!==null" :x="Math.min(dragX1,dragX2)" y="0" :width="Math.abs(dragX2-dragX1)" :height="histH" class="es-hist-drag" />
         </svg>

@@ -5,7 +5,7 @@
 //   - 私钥既可以直接粘贴，也可以在桌面端点「上传私钥文件」——文件内容读回后填进同一个
 //     文本域，最终仍走「加密后存库」这一条路，不额外落盘。
 window.CredentialsPage = {
-  props: ['page', 'versionData'],
+  props: ['page', 'versionData', 'pageActive'],
   template: `
 <div>
   <div class="page-card">
@@ -23,10 +23,10 @@ window.CredentialsPage = {
       </el-table-column>
       <el-table-column label="指纹" width="200">
         <template #default="{row}">
-          <span class="mono" :title="row.fingerprint" style="font-size:12px">{{ fpText(row.fingerprint) }}</span>
+          <span class="mono" :data-infra-value="row.fingerprint" style="font-size:12px">{{ fpText(row.fingerprint) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="备注" prop="remark" min-width="120" show-overflow-tooltip />
+      <el-table-column label="备注" prop="remark" min-width="120" class-name="infra-overflow" />
       <el-table-column label="更新时间" width="160">
         <template #default="{row}"><span class="mono" style="font-size:12.5px;color:#6B7280">{{row.updated_at||'-'}}</span></template>
       </el-table-column>
@@ -108,13 +108,13 @@ window.CredentialsPage = {
     }
   },
   mounted() { this.load() },
+  watch: { pageActive(active) { if (active) this.load() } },
   methods: {
-    async load() {
-      this.loading = true
-      try {
-        const r = await api.get('/credentials', { params: { page: this.pg, page_size: 20 } })
-        if (r.code === 0) { this.list = r.data?.list || []; this.total = r.data?.total || 0 }
-      } catch (e) { /* 拦截器已提示 */ } finally { this.loading = false }
+    load() {
+      return queryList(this, '/credentials', { page: this.pg, page_size: 20 }, (rows, total) => {
+        this.list = rows
+        this.total = total
+      }, 'loading')
     },
     async openForm(row) {
       this.keyFileName = ''
@@ -216,10 +216,13 @@ window.CredentialsPage = {
           remark: this.form.remark || ''
         }
         if (secret) payload.secret = secret
-        if (editing) await api.put('/credentials/' + this.form.id, payload)
-        else await api.post('/credentials', payload)
+        const r = editing
+          ? await api.put('/credentials/' + this.form.id, payload)
+          : await api.post('/credentials', payload)
+        if (r.code !== 0) { this.$message.error(r.message || '保存凭据失败'); return }
         this.dialog = false
-        this.load()
+        if (!editing) this.pg = 1
+        await this.load()
       } catch (e) { /* 拦截器已提示 */ } finally { this.saving = false }
     },
     // 指纹两种格式并存：新版是 OpenSSH 的 SHA256:…，旧数据是整段文本的 hex
@@ -268,7 +271,12 @@ window.CredentialsPage = {
     delCred(row) {
       this.$confirm('确认删除该凭据？被引用的凭据无法删除。', '提示', { type: 'warning' })
         .then(async () => {
-          try { await api.delete('/credentials/' + row.id); this.load() } catch (e) { /* 拦截器已提示 */ }
+          try {
+            const r = await api.delete('/credentials/' + row.id)
+            if (r.code !== 0) { this.$message.error(r.message || '删除凭据失败'); return }
+            if (this.list.length === 1 && this.pg > 1) this.pg--
+            await this.load()
+          } catch (e) { /* 拦截器已提示 */ }
         })
         .catch(() => {})
     }

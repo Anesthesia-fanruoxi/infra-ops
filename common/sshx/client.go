@@ -2,6 +2,7 @@
 package sshx
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"strings"
@@ -45,6 +46,11 @@ type DialConfig struct {
 
 // Dial 建立 SSH 连接，返回 *ssh.Client（调用方负责 Close）。
 func (c *Client) Dial(cfg DialConfig) (*ssh.Client, error) {
+	return c.DialContext(context.Background(), cfg)
+}
+
+// DialContext 允许在 TCP 建连或 SSH 握手期间取消。
+func (c *Client) DialContext(ctx context.Context, cfg DialConfig) (*ssh.Client, error) {
 	sshCfg, err := c.buildSSHConfig(cfg.Addr)
 	if err != nil {
 		return nil, err
@@ -68,11 +74,19 @@ func (c *Client) Dial(cfg DialConfig) (*ssh.Client, error) {
 	}
 	sshCfg.Auth = authMethods
 
-	conn, err := ssh.Dial("tcp", cfg.Addr, sshCfg)
+	dialer := net.Dialer{Timeout: sshCfg.Timeout}
+	raw, err := dialer.DialContext(ctx, "tcp", cfg.Addr)
 	if err != nil {
 		return nil, classifySSHErr(err)
 	}
-	return conn, nil
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	conn, chans, reqs, err := ssh.NewClientConn(raw, cfg.Addr, sshCfg)
+	stop()
+	if err != nil {
+		raw.Close()
+		return nil, classifySSHErr(err)
+	}
+	return ssh.NewClient(conn, chans, reqs), nil
 }
 
 func (c *Client) buildSSHConfig(addr string) (*ssh.ClientConfig, error) {

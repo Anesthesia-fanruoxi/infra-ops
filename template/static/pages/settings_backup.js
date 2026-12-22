@@ -69,7 +69,7 @@ window.SettingsBackup = {
         <div class="set-kv-item"><span>随包资产</span><code>{{ preview.manifest.asset_count }} 个文件（{{ fmtSize(preview.manifest.asset_bytes) }}）</code></div>
       </div>
       <el-table :data="preview.files" size="small" max-height="220" class="bk-files">
-        <el-table-column prop="name" label="包含内容" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="name" label="包含内容" min-width="220" class-name="infra-overflow" />
         <el-table-column label="大小" width="90">
           <template #default="{ row }">{{ fmtSize(row.size) }}</template>
         </el-table-column>

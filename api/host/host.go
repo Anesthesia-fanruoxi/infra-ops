@@ -18,6 +18,7 @@ import (
 )
 
 type Handler struct {
+	terminals terminalRegistry
 	hostRepo  *repo.HostRepo
 	credRepo  *repo.CredentialRepo
 	cryptoS   *crypto.Service

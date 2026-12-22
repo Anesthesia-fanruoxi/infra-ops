@@ -10,7 +10,7 @@ window.MySQLTree = {
 <div class="mysql-tree">
   <div class="mysql-tree-head">
     <el-input v-model="kw" placeholder="过滤库 / 表" size="small" clearable prefix-icon="Search" />
-    <el-button text size="small" :loading="loadingDbs" @click="loadDbs" title="刷新库列表"><el-icon><Refresh /></el-icon></el-button>
+    <el-button text size="small" :loading="loadingDbs" @click="loadDbs" data-infra-tip="刷新库列表"><el-icon><Refresh /></el-icon></el-button>
   </div>
   <div class="mysql-tree-tools">
     <el-checkbox v-model="hideSystem" size="small">隐藏系统库</el-checkbox>
@@ -20,7 +20,7 @@ window.MySQLTree = {
     <template v-for="db in visibleDbs" :key="db">
       <div class="mysql-db-row" :class="{active: db===activeDb}" @click="onDbClick(db)">
         <span class="mysql-caret">{{ isOpen(db) ? '▾' : '▸' }}</span>
-        <span class="mysql-db-name" :title="db">{{ db }}</span>
+        <span class="mysql-db-name" :data-infra-value="db">{{ db }}</span>
         <span class="mysql-tb-count" v-if="loaded(db)">{{ tablesOf(db).length }}</span>
       </div>
       <div v-if="isOpen(db)" class="mysql-tb-list">
@@ -29,7 +29,7 @@ window.MySQLTree = {
           <div v-for="t in visibleTables(db)" :key="t.name" class="mysql-tb-row"
             :class="{active: db===activeDb && t.name===activeTable}" @click.stop="onTableClick(db, t)">
             <span class="mysql-tb-icon" :class="t.type==='VIEW'?'view':'base'">{{ t.type==='VIEW' ? 'V' : 'T' }}</span>
-            <span class="mysql-tb-name" :title="(t.comment ? t.comment + ' · ' : '') + t.name">{{ t.name }}</span>
+            <span class="mysql-tb-name" :data-infra-value="(t.comment ? t.comment + ' · ' : '') + t.name">{{ t.name }}</span>
             <span class="mysql-tb-rows" v-if="t.rows">{{ fmtRows(t.rows) }}</span>
           </div>
           <div v-if="!visibleTables(db).length" class="mysql-tree-tip">{{ tablesOf(db).length ? '无匹配表' : '无表' }}</div>

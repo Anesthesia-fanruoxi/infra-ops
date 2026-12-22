@@ -501,7 +501,7 @@
           <aside class="k8s-files-side">
             <div class="k8s-files-side-head"><span>目录树</span><small>点击快速打开</small></div>
             <div ref="treeBox" class="k8s-tree">
-              <div v-for="row in treeRows" :key="row.node.path" class="k8s-tree-row" :class="{on:row.node.path===path,loading:row.node.loading}" :style="{paddingLeft:(8+row.depth*14)+'px'}" :title="row.node.path" role="button" tabindex="0" @click="selectTree(row.node)" @keydown.enter.prevent="selectTree(row.node)">
+              <div v-for="row in treeRows" :key="row.node.path" class="k8s-tree-row" :class="{on:row.node.path===path,loading:row.node.loading}" :style="{paddingLeft:(8+row.depth*14)+'px'}" :data-infra-tip="row.node.path" role="button" tabindex="0" @click="selectTree(row.node)" @keydown.enter.prevent="selectTree(row.node)">
                 <button type="button" class="k8s-tree-arrow" :class="{open:row.node.expanded,empty:row.node.loaded&&(!row.node.children||!row.node.children.length)}" :aria-label="row.node.expanded?'收起':'展开'" @click.stop="toggleNode(row.node)">
                   <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 2.5 4 3.5-4 3.5"/></svg>
                 </button>

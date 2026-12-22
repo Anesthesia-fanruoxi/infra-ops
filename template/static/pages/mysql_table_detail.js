@@ -18,13 +18,13 @@ window.MySQLTableDetail = {
   <template v-if="table">
     <div class="mysql-detail-head">
       <div class="mysql-detail-title">
-        <span class="mysql-detail-name mono" :title="schema + '.' + table">{{ schema }}.{{ table }}</span>
+        <span class="mysql-detail-name mono" :data-infra-value="schema + '.' + table">{{ schema }}.{{ table }}</span>
         <span class="action-badge host" v-if="status.engine">{{ status.engine }}</span>
         <span class="action-badge info" v-if="status.collation">{{ status.collation }}</span>
         <span v-if="status.rows">{{ fmtNum(status.rows) }} 行</span>
       </div>
       <div class="mysql-detail-actions">
-        <el-button size="small" plain @click="$emit('dump')" title="整表全量导出为 SQL / Excel / CSV">
+        <el-button size="small" plain @click="$emit('dump')" data-infra-tip="整表全量导出为 SQL / Excel / CSV">
           <el-icon style="margin-right:4px"><Download /></el-icon>转储
         </el-button>
         <el-button size="small" type="primary" plain @click="$emit('query-data')">
@@ -55,7 +55,7 @@ window.MySQLTableDetail = {
     <div class="mysql-detail-body" v-loading="loading">
       <div v-if="sub==='preview'" class="mysql-detail-preview" v-loading="previewLoading">
         <div class="mysql-preview-bar">
-          <span class="mysql-preview-sql mono" :title="previewSql">{{ previewBaseSql }}</span>
+          <span class="mysql-preview-sql mono" :data-infra-value="previewSql">{{ previewBaseSql }}</span>
         </div>
         <!-- 结果 / 报错都交给结果网格：它自带行数、耗时、列类型、CSV 导出与失败信息框 -->
         <mysql-grid v-if="previewResult || previewError" :result="previewResult" :error="previewError"
@@ -90,7 +90,7 @@ window.MySQLTableDetail = {
         <el-table-column label="字段名" min-width="170">
           <template #default="{row}">
             <span class="mono" style="font-weight:600">{{ row.name }}</span>
-            <span v-if="row.key==='PRI'" class="mysql-key-tag" title="主键">PK</span>
+            <span v-if="row.key==='PRI'" class="mysql-key-tag" data-infra-tip="主键">PK</span>
           </template>
         </el-table-column>
         <el-table-column label="数据类型" min-width="150">

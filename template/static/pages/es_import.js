@@ -27,7 +27,7 @@ window.EsImportTab = {
     <div class="es-imp-row">
       <span class="es-imp-label">数据文件</span>
       <el-button size="small" :disabled="importing" @click="pickFile">选择文件</el-button>
-      <span class="es-imp-path mono" :title="fileTitle">{{ fileLabel || '未选择（可多选，或把文件拖到面板上）' }}</span>
+      <span class="es-imp-path mono" :data-infra-value="fileTitle">{{ fileLabel || '未选择（可多选，或把文件拖到面板上）' }}</span>
       <span class="es-imp-hint" v-if="!desktop">仅桌面端可用</span>
     </div>
     <div class="es-imp-row">
@@ -92,7 +92,7 @@ window.EsImportTab = {
         <el-table :data="fieldRows" size="small" max-height="calc(80vh - 280px)" class="es-imp-table" empty-text="没有识别到字段">
           <el-table-column label="系统生成字段" min-width="150">
             <template #default="{ row }">
-              <span class="mono" :title="row.name" :class="{ 'is-date': row.type === 'date' }">{{ row.name }}</span>
+              <span class="mono" :data-infra-value="row.name" :class="{ 'is-date': row.type === 'date' }">{{ row.name }}</span>
             </template>
           </el-table-column>
           <el-table-column label="映射字段" min-width="140">
@@ -115,7 +115,7 @@ window.EsImportTab = {
           <div v-for="r in (preview.rows || [])" :key="r.no" class="es-grok-card" :class="rowClass(r)">
             <div class="es-grok-card-head">
               <span class="es-grok-no mono">#{{ r.no }}</span>
-              <span class="es-imp-pv-origin mono" v-if="r.origin" :title="r.origin">{{ r.origin }}</span>
+              <span class="es-imp-pv-origin mono" v-if="r.origin" :data-infra-value="r.origin">{{ r.origin }}</span>
               <span class="es-grok-badge">{{ rowLabel(r) }}</span>
               <span class="es-grok-raw mono">{{ r.raw }}</span>
               <el-button v-if="(r.fields || []).length" text size="small" @click="copyRow(r)">复制字段</el-button>
@@ -160,7 +160,7 @@ window.EsImportTab = {
           <el-icon v-else-if="fileState(i) === 'active'" class="is-loading"><Loading /></el-icon>
           <template v-else>·</template>
         </span>
-        <span class="mono es-imp-file-name" :title="f">{{ f }}</span>
+        <span class="mono es-imp-file-name" :data-infra-value="f">{{ f }}</span>
       </div>
     </div>
     <div class="es-imp-progress" v-if="importing">

@@ -20,7 +20,7 @@ window.MetricsWorkbench = {
       <span class="metrics-bar-name">{{conn.name}}</span>
       <span class="tool-status" :class="stClass(st)"><span class="st-dot"></span>{{pinging ? '探测中' : stText(st)}}</span>
       <span class="action-badge" :class="conn.kind === 'victoriametrics' ? 'vm' : 'info'">{{kindText}}</span>
-      <span class="mono metrics-bar-addr" :title="conn.url">{{conn.url}}</span>
+      <span class="mono metrics-bar-addr" :data-infra-value="conn.url">{{conn.url}}</span>
     </div>
     <div class="metrics-bar-ops">
       <el-button text :loading="pinging" @click="testConn(false)"><el-icon style="margin-right:4px"><Connection /></el-icon>测试连接</el-button>
@@ -119,7 +119,7 @@ window.MetricsWorkbench = {
           <metrics-chart v-if="tab === 'chart'" :result="res" />
           <el-table v-else :data="statRows" class="hosts-table" style="width:100%" size="small" :max-height="420">
             <el-table-column label="序列" min-width="340">
-              <template #default="{row}"><span class="mono metrics-series-cell" :title="row.label">{{ row.label }}</span></template>
+              <template #default="{row}"><span class="mono metrics-series-cell" :data-infra-value="row.label">{{ row.label }}</span></template>
             </el-table-column>
             <el-table-column label="点数" width="80" align="right">
               <template #default="{row}"><span class="mono">{{ row.count }}</span></template>
@@ -367,8 +367,8 @@ window.MetricsPage = {
           </div>
           <div class="header-extra">
             <el-radio-group v-model="viewMode" size="small" class="hosts-view-switch">
-              <el-radio-button label="table">表格</el-radio-button>
               <el-radio-button label="card">卡片</el-radio-button>
+              <el-radio-button label="table">表格</el-radio-button>
             </el-radio-group>
             <el-button text :loading="pinging" @click="loadConns"><el-icon style="margin-right:4px"><Refresh /></el-icon>刷新</el-button>
             <el-button type="primary" @click="openForm(null)">新增连接</el-button>
@@ -383,7 +383,7 @@ window.MetricsPage = {
                   <span style="font-weight:600">{{row.name}}</span>
                   <span class="action-badge" :class="row.kind === 'victoriametrics' ? 'vm' : 'info'" style="margin-left:7px;font-size:10.5px">{{kindText(row)}}</span>
                 </div>
-                <div class="mono" style="font-size:12px;color:#9CA3AF" :title="row.url">{{row.url}}</div>
+                <div class="mono" style="font-size:12px;color:#9CA3AF" :data-infra-value="row.url">{{row.url}}</div>
               </template>
             </el-table-column>
             <el-table-column label="状态" width="98">
@@ -396,7 +396,7 @@ window.MetricsPage = {
               <template #default="{row}"><span style="color:#6B7280">{{row.insecure ? '跳过校验' : '默认'}}</span></template>
             </el-table-column>
             <el-table-column label="备注" min-width="120">
-              <template #default="{row}"><span :title="row.remark" style="color:#6B7280">{{row.remark || '-'}}</span></template>
+              <template #default="{row}"><span :data-infra-value="row.remark" style="color:#6B7280">{{row.remark || '-'}}</span></template>
             </el-table-column>
             <el-table-column label="更新时间" width="158">
               <template #default="{row}"><span class="mono" style="font-size:12.5px;color:#6B7280">{{row.updated_at||'-'}}</span></template>
@@ -420,18 +420,18 @@ window.MetricsPage = {
             <header class="tool-card-head">
               <div class="tool-card-icon">{{row.kind === 'victoriametrics' ? 'VM' : 'PM'}}</div>
               <div class="tool-card-idbox">
-                <h3 class="tool-card-name" :title="row.name">{{row.name}}</h3>
-                <div class="tool-card-endpoint mono" :title="row.url">{{row.url}}</div>
+                <h3 class="tool-card-name" :data-infra-value="row.name">{{row.name}}</h3>
+                <div class="tool-card-endpoint mono" :data-infra-value="row.url">{{row.url}}</div>
                 <span class="tool-status" :class="stClass(row._st)"><span class="st-dot"></span>{{row._testing ? '探测中' : stText(row._st)}}</span>
               </div>
-              <el-button text class="host-card-more" @click.stop="openForm(row)" title="编辑">···</el-button>
+              <el-button text class="host-card-more" @click.stop="openForm(row)" data-infra-tip="编辑">···</el-button>
             </header>
             <div class="tool-card-meta">
               <span class="action-badge" :class="row.kind === 'victoriametrics' ? 'vm' : 'info'">{{kindText(row)}}</span>
               <span class="action-badge">{{authText(row)}}</span>
               <span v-if="row.insecure" class="action-badge">跳过 TLS 校验</span>
             </div>
-            <div class="tool-card-remark" v-if="row.remark" :title="row.remark">{{row.remark}}</div>
+            <div class="tool-card-remark" v-if="row.remark" :data-infra-value="row.remark">{{row.remark}}</div>
             <footer class="tool-card-actions">
               <button type="button" class="hca-btn" @click="testConn(row)" :disabled="row._testing">{{row._testing?'测试中…':'测试'}}</button>
               <button type="button" class="hca-btn" @click="openForm(row)">编辑</button>
@@ -487,7 +487,7 @@ window.MetricsPage = {
   data() {
     return {
       conns: [], loadingConn: false, pg: 1, total: 0, pinging: false,
-      viewMode: localStorage.getItem('metrics-view-mode') || 'table',
+      viewMode: localStorage.getItem('metrics-view-mode') || 'card',
       dialog: false, form: {}, saving: false,
       current: null
     }

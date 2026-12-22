@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"gopkg.in/yaml.v3"
@@ -14,6 +15,12 @@ import (
 	"strings"
 	"time"
 )
+
+type apiStatus int
+
+func (s apiStatus) Error() string {
+	return fmt.Sprintf("集群返回 HTTP %d %s", s, http.StatusText(int(s)))
+}
 
 type connection struct {
 	Server, Token, CA, Cert, Key string
@@ -101,6 +108,10 @@ func (v connection) open(ctx context.Context, path, body string) (io.ReadCloser,
 }
 
 func (v connection) openMethod(ctx context.Context, method, path, body string) (io.ReadCloser, error) {
+	return v.openWithType(ctx, method, path, body, "application/merge-patch+json")
+}
+
+func (v connection) openWithType(ctx context.Context, method, path, body, patchType string) (io.ReadCloser, error) {
 	u, e := url.Parse(v.Server)
 	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("需要有效的 HTTPS API Server 地址")
@@ -131,18 +142,24 @@ func (v connection) openMethod(ctx context.Context, method, path, body string) (
 	if v.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+v.Token)
 	}
-	if method == "DELETE" {
+	if method == "DELETE" || method == "POST" {
 		req.Header.Set("Content-Type", "application/json")
 	} else if body != "" {
-		req.Header.Set("Content-Type", "application/merge-patch+json")
+		req.Header.Set("Content-Type", patchType)
 	}
 	r, e := client.Do(req)
 	if e != nil {
 		return nil, fmt.Errorf("集群连接失败：%w", e)
 	}
 	if r.StatusCode/100 != 2 {
-		r.Body.Close()
-		return nil, fmt.Errorf("集群返回 HTTP %d %s", r.StatusCode, http.StatusText(r.StatusCode))
+		defer r.Body.Close()
+		if r.StatusCode == http.StatusUnprocessableEntity && strings.HasPrefix(path, "/apis/rbac.authorization.k8s.io/") {
+			var status struct{ Message string }
+			if json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&status) == nil && status.Message != "" {
+				return nil, fmt.Errorf("%w · %.600s", apiStatus(r.StatusCode), status.Message)
+			}
+		}
+		return nil, apiStatus(r.StatusCode)
 	}
 	return r.Body, nil
 }
